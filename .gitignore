@@ -6,3 +6,22 @@ venv/
 .env.*
 !.env.example
 sessions/
+
+# Python
+__pycache__/
+*.pyc
+venv/
+.venv/
+.pytest_cache/
+
+# API credentials
+.env
+.env.*
+!.env.example
+
+# Generated assessment evidence
+sessions/
+
+# Local editor settings
+.vscode/
+.idea/
