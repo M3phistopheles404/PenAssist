@@ -109,7 +109,7 @@ M.Tech Cybersecurity project at the **Indian Institute of Information Technology
 
 **Author:** Avinash Thomas George
 
-**Supervisor:** Dr. Sreelakshmy I J
+
 
 ---
 
