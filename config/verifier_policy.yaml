@@ -1,0 +1,48 @@
+verifier:
+  allowed_phases:
+    - reconnaissance
+
+  allowed_target_types:
+    - private_ipv4
+    - private_ipv6
+
+  allow_loopback: false
+  allow_multicast: false
+  allow_unspecified: false
+  allow_public_targets: false
+  allow_cidr: false
+  allow_hostnames: false
+
+  blocked_patterns:
+    - ";"
+    - "&&"
+    - "||"
+    - "|"
+    - ">"
+    - "<"
+    - "`"
+    - "$("
+    - "${"
+    - "../"
+    - "\n"
+    - "\r"
+
+  blocked_terms:
+    - "bash"
+    - "sh"
+    - "python"
+    - "python3"
+    - "perl"
+    - "ruby"
+    - "powershell"
+    - "cmd.exe"
+    - "netcat"
+    - "nc"
+    - "wget"
+    - "curl"
+    - "socat"
+
+  session_output_only: true
+
+  maximum_arguments: 15
+  maximum_argument_length: 200

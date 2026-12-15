@@ -1,0 +1,1971 @@
+import html
+import json
+from datetime import datetime, timezone
+from pathlib import Path
+from typing import Any
+
+
+class ReportGenerator:
+    """
+    Combined HTML/JSON report for the validation-first PenAssist pipeline.
+
+    Report sections:
+      - host discovery
+      - Nmap reconnaissance
+      - Nuclei matched findings
+      - safe NSE observations
+      - OpenAI assessment
+      - possible attack/test paths
+      - optional AI Nmap follow-up
+    """
+
+    def generate(
+        self,
+        session: Any,
+        requested_target: str,
+        discovery_record: dict[str, Any] | None,
+        scan_records: list[dict[str, Any]],
+    ) -> dict[str, Path]:
+        report_directory = (
+            Path(session.session_path)
+            / "reports"
+        )
+
+        report_directory.mkdir(
+            parents=True,
+            exist_ok=True,
+        )
+
+        data = self._build_data(
+            session=session,
+            requested_target=requested_target,
+            discovery_record=discovery_record,
+            scan_records=scan_records,
+        )
+
+        json_path = (
+            report_directory
+            / "report.json"
+        )
+
+        html_path = (
+            report_directory
+            / "report.html"
+        )
+
+        json_path.write_text(
+            json.dumps(
+                data,
+                indent=2,
+                ensure_ascii=False,
+                default=str,
+            ),
+            encoding="utf-8",
+        )
+
+        html_path.write_text(
+            self._render_html(
+                data
+            ),
+            encoding="utf-8",
+        )
+
+        return {
+            "json": json_path,
+            "html": html_path,
+        }
+
+    def _build_data(
+        self,
+        session: Any,
+        requested_target: str,
+        discovery_record: dict[str, Any] | None,
+        scan_records: list[dict[str, Any]],
+    ) -> dict[str, Any]:
+        discovery = (
+            self._serialize_discovery(
+                discovery_record
+            )
+            if discovery_record
+            else None
+        )
+
+        scans = [
+            self._serialize_scan(
+                record
+            )
+            for record
+            in scan_records
+        ]
+
+        total_open_ports = sum(
+            scan["summary"]["open_ports"]
+            for scan in scans
+        )
+
+        validation_records = sum(
+            scan["validation"]["finding_count"]
+            for scan in scans
+        )
+
+        matched_findings = sum(
+            scan["validation"]["matched_count"]
+            for scan in scans
+        )
+
+        observations = sum(
+            scan["validation"]["observed_count"]
+            for scan in scans
+        )
+
+        no_findings = sum(
+            scan["validation"]["no_finding_count"]
+            for scan in scans
+        )
+
+        validation_errors = sum(
+            scan["validation"]["error_count"]
+            for scan in scans
+        )
+
+        nuclei_matches = sum(
+            scan["validation"]["nuclei_matched_count"]
+            for scan in scans
+        )
+
+        proxy_checks = sum(
+            scan["validation"]["proxy_checks"]
+            for scan in scans
+        )
+
+        ai_assessments = sum(
+            1
+            for scan in scans
+            if scan.get(
+                "ai_reasoning"
+            )
+        )
+
+        controlled_followups = sum(
+            1 for scan in scans
+            for item in scan.get("controlled_followups", [])
+            if item and item.get("status") == "completed"
+        )
+        metasploit_checks = sum(
+            1 for scan in scans
+            for item in scan.get("metasploit_results", [])
+            if item and item.get("status") == "completed"
+        )
+
+        web_tests = [entry for scan in scans for entry in scan.get("web_attack_results", [])]
+        return {
+            "report_information": {
+                "title": (
+                    "PenAssist Security Assessment Report"
+                ),
+                "framework": "PenAssist",
+                "version": "2.2",
+                "pipeline": (
+                    "Nmap -> Validation -> Web Discovery -> AI Evidence Replanning -> Approved Web Tests -> Metasploit"
+                ),
+                "generated_at": datetime.now(
+                    timezone.utc
+                ).isoformat(),
+            },
+
+            "session": {
+                "session_id": str(
+                    getattr(
+                        session,
+                        "session_id",
+                        "unknown",
+                    )
+                ),
+                "requested_target": requested_target,
+                "session_path": str(
+                    getattr(
+                        session,
+                        "session_path",
+                        "",
+                    )
+                ),
+                "status": str(
+                    getattr(
+                        session,
+                        "status",
+                        "unknown",
+                    )
+                ),
+                "started_at": self._value(
+                    getattr(
+                        session,
+                        "started_at",
+                        None,
+                    )
+                ),
+            },
+
+            "summary": {
+                "live_hosts": (
+                    len(
+                        discovery.get(
+                            "live_hosts",
+                            [],
+                        )
+                    )
+                    if discovery
+                    else len(scans)
+                ),
+                "hosts_scanned": len(scans),
+                "open_ports": total_open_ports,
+                "validation_records": validation_records,
+                "matched_findings": matched_findings,
+                "observations": observations,
+                "no_findings": no_findings,
+                "validation_errors": validation_errors,
+                "nuclei_matches": nuclei_matches,
+                "proxy_checks": proxy_checks,
+                "ai_assessments_completed": ai_assessments,
+                "controlled_followups_completed": controlled_followups,
+                "metasploit_checks_completed": metasploit_checks,
+                "web_checks_completed": sum(x.get("status") == "COMPLETED" for x in web_tests),
+                "ai_replanning_decisions": sum(len(scan.get("replanning", {}).get("trace", [])) for scan in scans if scan.get("replanning")),
+                "confirmed_sqli": sum(x.get("finding") == "SQLI_CONFIRMED_BY_TOOL" for x in web_tests),
+                "confirmed_html_reflection": sum(x.get("finding") == "HTML_REFLECTION_CONFIRMED" for x in web_tests),
+            },
+
+            "discovery": discovery,
+            "scans": scans,
+        }
+
+    def _serialize_discovery(
+        self,
+        record: dict[str, Any],
+    ) -> dict[str, Any]:
+        command = record["command"]
+
+        return {
+            "target": str(
+                getattr(
+                    command,
+                    "target",
+                    "",
+                )
+            ),
+            "command": " ".join(
+                str(value)
+                for value
+                in record.get(
+                    "command_preview",
+                    [],
+                )
+            ),
+            "verification": self._serialize_verification(
+                record.get(
+                    "verification_result"
+                )
+            ),
+            "risk_analysis": self._serialize_risk(
+                record.get(
+                    "risk_result"
+                )
+            ),
+            "execution": self._serialize_execution(
+                record.get(
+                    "execution_result"
+                )
+            ),
+            "live_hosts": list(
+                record.get(
+                    "live_hosts",
+                    [],
+                )
+            ),
+        }
+
+    def _serialize_scan(
+        self,
+        record: dict[str, Any],
+    ) -> dict[str, Any]:
+        command = record["command"]
+        execution = record["execution_result"]
+
+        parsed_output = (
+            getattr(
+                execution,
+                "parsed_output",
+                {},
+            )
+            or {}
+        )
+
+        services = self._extract_services(
+            parsed_output
+        )
+
+        return {
+            "target": record.get(
+                "target",
+                getattr(
+                    command,
+                    "target",
+                    "",
+                ),
+            ),
+
+            "command": {
+                "tool": getattr(
+                    command,
+                    "tool_name",
+                    "",
+                ),
+                "phase": getattr(
+                    command,
+                    "phase",
+                    "",
+                ),
+                "purpose": getattr(
+                    command,
+                    "purpose",
+                    "",
+                ),
+                "generated_by": getattr(
+                    command,
+                    "generated_by",
+                    "",
+                ),
+                "arguments": list(
+                    getattr(
+                        command,
+                        "arguments",
+                        [],
+                    )
+                    or []
+                ),
+                "full_command": " ".join(
+                    str(value)
+                    for value
+                    in record.get(
+                        "command_preview",
+                        [],
+                    )
+                ),
+            },
+
+            "verification": self._serialize_verification(
+                record.get(
+                    "verification_result"
+                )
+            ),
+
+            "risk_analysis": self._serialize_risk(
+                record.get(
+                    "risk_result"
+                )
+            ),
+
+            "execution": self._serialize_execution(
+                execution
+            ),
+
+            "summary": {
+                "open_ports": len(
+                    services
+                ),
+                "services": services,
+            },
+
+            "scan_results": parsed_output,
+
+            "validation": self._serialize_validation(
+                record.get(
+                    "validation_result"
+                )
+            ),
+
+            "ai_reasoning": self._serialize_ai(
+                record.get(
+                    "ai_result"
+                )
+            ),
+
+            "ai_error": record.get(
+                "ai_error"
+            ),
+
+            "ai_followup": self._serialize_ai_followup(
+                record.get(
+                    "ai_followup"
+                )
+            ),
+
+            "controlled_followup": self._serialize_controlled_followup(
+                record.get("controlled_followup")
+            ),
+            "controlled_followups": [
+                self._serialize_controlled_followup(item)
+                for item in (record.get("controlled_followups") or [])
+            ],
+            "metasploit_results": [
+                dict(item) for item in (record.get("metasploit_results") or [])
+            ],
+            "web_target": record.get("web_target"),
+            "attack_surface": record.get("attack_surface"),
+            "web_attack_results": list(record.get("web_attack_results") or []),
+            "replanning": record.get("replanning"),
+        }
+
+    def _serialize_validation(
+        self,
+        result: Any,
+    ) -> dict[str, Any]:
+        if result is None:
+            return {
+                "checks_run": 0,
+                "nuclei_targets": 0,
+                "nse_checks": 0,
+                "proxy_checks": 0,
+                "finding_count": 0,
+                "matched_count": 0,
+                "observed_count": 0,
+                "no_finding_count": 0,
+                "error_count": 0,
+                "nuclei_matched_count": 0,
+                "nse_observed_count": 0,
+                "proxy_record_count": 0,
+                "errors": [
+                    "No validation result."
+                ],
+                "raw_files": [],
+                "findings": [],
+            }
+
+        findings = []
+
+        for finding in (
+            getattr(
+                result,
+                "findings",
+                [],
+            )
+            or []
+        ):
+            findings.append(
+                {
+                    "source": str(
+                        getattr(
+                            finding,
+                            "source",
+                            "",
+                        )
+                    ),
+                    "host": str(
+                        getattr(
+                            finding,
+                            "host",
+                            "",
+                        )
+                    ),
+                    "port": self._value(
+                        getattr(
+                            finding,
+                            "port",
+                            None,
+                        )
+                    ),
+                    "protocol": str(
+                        getattr(
+                            finding,
+                            "protocol",
+                            "",
+                        )
+                    ),
+                    "service": str(
+                        getattr(
+                            finding,
+                            "service",
+                            "",
+                        )
+                    ),
+                    "check_id": str(
+                        getattr(
+                            finding,
+                            "check_id",
+                            "",
+                        )
+                    ),
+                    "name": str(
+                        getattr(
+                            finding,
+                            "name",
+                            "",
+                        )
+                    ),
+                    "severity": str(
+                        getattr(
+                            finding,
+                            "severity",
+                            "unknown",
+                        )
+                    ),
+                    "status": str(
+                        getattr(
+                            finding,
+                            "status",
+                            "",
+                        )
+                    ),
+                    "confidence": str(
+                        getattr(
+                            finding,
+                            "confidence",
+                            "",
+                        )
+                    ),
+                    "evidence": list(
+                        getattr(
+                            finding,
+                            "evidence",
+                            [],
+                        )
+                        or []
+                    ),
+                    "cve_ids": list(
+                        getattr(
+                            finding,
+                            "cve_ids",
+                            [],
+                        )
+                        or []
+                    ),
+                    "tags": list(
+                        getattr(
+                            finding,
+                            "tags",
+                            [],
+                        )
+                        or []
+                    ),
+                    "matched_at": self._value(
+                        getattr(
+                            finding,
+                            "matched_at",
+                            None,
+                        )
+                    ),
+                    "matcher_name": self._value(
+                        getattr(
+                            finding,
+                            "matcher_name",
+                            None,
+                        )
+                    ),
+                    "reference": list(
+                        getattr(
+                            finding,
+                            "reference",
+                            [],
+                        )
+                        or []
+                    ),
+                }
+            )
+
+        return {
+            "checks_run": int(
+                getattr(
+                    result,
+                    "checks_run",
+                    0,
+                )
+            ),
+            "nuclei_targets": int(
+                getattr(
+                    result,
+                    "nuclei_targets",
+                    0,
+                )
+            ),
+            "nse_checks": int(
+                getattr(
+                    result,
+                    "nse_checks",
+                    0,
+                )
+            ),
+            "proxy_checks": int(
+                getattr(
+                    result,
+                    "proxy_checks",
+                    0,
+                )
+            ),
+            "finding_count": len(
+                findings
+            ),
+            "matched_count": sum(
+                1
+                for finding in findings
+                if finding["status"] == "MATCHED"
+            ),
+            "observed_count": sum(
+                1
+                for finding in findings
+                if finding["status"] == "OBSERVED"
+            ),
+            "no_finding_count": sum(
+                1
+                for finding in findings
+                if finding["status"] == "NO_FINDING"
+            ),
+            "error_count": sum(
+                1
+                for finding in findings
+                if finding["status"] == "ERROR"
+            ),
+            "nuclei_matched_count": sum(
+                1
+                for finding in findings
+                if (
+                    finding["source"] == "nuclei"
+                    and finding["status"] == "MATCHED"
+                )
+            ),
+            "nse_observed_count": sum(
+                1
+                for finding in findings
+                if (
+                    finding["source"] == "nse"
+                    and finding["status"] == "OBSERVED"
+                )
+            ),
+            "proxy_record_count": sum(
+                1
+                for finding in findings
+                if finding["source"] == "proxy"
+            ),
+            "errors": [
+                str(error)
+                for error
+                in (
+                    getattr(
+                        result,
+                        "errors",
+                        [],
+                    )
+                    or []
+                )
+            ],
+            "raw_files": [
+                str(value)
+                for value
+                in (
+                    getattr(
+                        result,
+                        "raw_files",
+                        [],
+                    )
+                    or []
+                )
+            ],
+            "findings": findings,
+        }
+
+    def _serialize_ai(
+        self,
+        result: Any,
+    ) -> dict[str, Any] | None:
+        if result is None:
+            return None
+
+        action = result.recommended_action
+
+        return {
+            "assessment_summary": (
+                result.assessment_summary
+            ),
+            "prioritized_findings": list(
+                result.prioritized_findings
+            ),
+            "attack_hypotheses": [
+                {
+                    "title": item.title,
+                    "port": item.port,
+                    "service": item.service,
+                    "category": item.category,
+                    "description": item.description,
+                    "evidence": list(
+                        item.evidence
+                    ),
+                    "suggested_tools": list(
+                        item.suggested_tools
+                    ),
+                    "validation_goal": item.validation_goal,
+                    "confidence": item.confidence,
+                    "risk": item.risk,
+                }
+                for item
+                in result.attack_hypotheses
+            ],
+            "recommended_action": {
+                "action": action.action,
+                "tool": action.tool,
+                "arguments": list(
+                    action.arguments
+                ),
+                "purpose": action.purpose,
+                "rationale": action.rationale,
+                "confidence": action.confidence,
+            },
+            "limitations": list(
+                result.limitations
+            ),
+        }
+
+    def _serialize_controlled_followup(
+        self,
+        followup: Any,
+    ) -> dict[str, Any] | None:
+        if not followup:
+            return None
+
+        data: dict[str, Any] = {
+            "status": followup.get(
+                "status"
+            ),
+            "reason": followup.get(
+                "reason"
+            ),
+            "hypothesis_index": followup.get(
+                "hypothesis_index"
+            ),
+            "hypothesis_title": followup.get(
+                "hypothesis_title"
+            ),
+            "action_id": followup.get(
+                "action_id"
+            ),
+            "tool": followup.get(
+                "tool"
+            ),
+            "command": " ".join(
+                str(value)
+                for value in followup.get(
+                    "command_preview",
+                    [],
+                )
+            ),
+        }
+
+        action = followup.get(
+            "action"
+        )
+
+        if action is not None:
+            data.update(
+                {
+                    "action_id": getattr(
+                        action,
+                        "action_id",
+                        data.get(
+                            "action_id"
+                        ),
+                    ),
+                    "action_label": getattr(
+                        action,
+                        "label",
+                        None,
+                    ),
+                    "tool": getattr(
+                        action,
+                        "tool_name",
+                        data.get(
+                            "tool"
+                        ),
+                    ),
+                    "target": getattr(
+                        action,
+                        "target",
+                        None,
+                    ),
+                    "port": getattr(
+                        action,
+                        "port",
+                        None,
+                    ),
+                    "service": getattr(
+                        action,
+                        "service",
+                        None,
+                    ),
+                    "purpose": getattr(
+                        action,
+                        "purpose",
+                        None,
+                    ),
+                }
+            )
+
+        verification = followup.get(
+            "verification_result"
+        )
+
+        if verification is not None:
+            data["verification"] = {
+                "approved": bool(
+                    getattr(
+                        verification,
+                        "approved",
+                        False,
+                    )
+                ),
+                "issues": [
+                    {
+                        "rule_id": str(
+                            getattr(
+                                issue,
+                                "rule_id",
+                                "",
+                            )
+                        ),
+                        "severity": str(
+                            getattr(
+                                issue,
+                                "severity",
+                                "",
+                            )
+                        ),
+                        "message": str(
+                            getattr(
+                                issue,
+                                "message",
+                                "",
+                            )
+                        ),
+                    }
+                    for issue in (
+                        getattr(
+                            verification,
+                            "issues",
+                            [],
+                        )
+                        or []
+                    )
+                ],
+            }
+
+        risk = followup.get(
+            "risk_result"
+        )
+
+        if risk is not None:
+            data["risk_analysis"] = {
+                "score": getattr(
+                    risk,
+                    "score",
+                    None,
+                ),
+                "level": str(
+                    getattr(
+                        risk,
+                        "level",
+                        "UNKNOWN",
+                    )
+                ),
+                "decision": str(
+                    getattr(
+                        risk,
+                        "decision",
+                        "unknown",
+                    )
+                ),
+                "factors": [
+                    {
+                        "factor_id": str(
+                            getattr(
+                                factor,
+                                "factor_id",
+                                "",
+                            )
+                        ),
+                        "category": str(
+                            getattr(
+                                factor,
+                                "category",
+                                "",
+                            )
+                        ),
+                        "description": str(
+                            getattr(
+                                factor,
+                                "description",
+                                "",
+                            )
+                        ),
+                        "score": getattr(
+                            factor,
+                            "score",
+                            0,
+                        ),
+                    }
+                    for factor in (
+                        getattr(
+                            risk,
+                            "factors",
+                            [],
+                        )
+                        or []
+                    )
+                ],
+            }
+
+        execution = followup.get(
+            "execution_result"
+        )
+
+        if execution is not None:
+            data["execution"] = {
+                "success": bool(
+                    getattr(
+                        execution,
+                        "success",
+                        False,
+                    )
+                ),
+                "return_code": getattr(
+                    execution,
+                    "return_code",
+                    None,
+                ),
+                "output_file": self._value(
+                    getattr(
+                        execution,
+                        "output_file",
+                        None,
+                    )
+                ),
+                "stdout_excerpt": str(
+                    getattr(
+                        execution,
+                        "stdout_excerpt",
+                        "",
+                    )
+                    or ""
+                ),
+                "stderr_excerpt": str(
+                    getattr(
+                        execution,
+                        "stderr_excerpt",
+                        "",
+                    )
+                    or ""
+                ),
+                "error": self._value(
+                    getattr(
+                        execution,
+                        "error",
+                        None,
+                    )
+                ),
+            }
+
+        return data
+
+    def _serialize_ai_followup(
+        self,
+        followup: Any,
+    ) -> dict[str, Any] | None:
+        if not followup:
+            return None
+
+        data = {
+            "status": followup.get(
+                "status"
+            ),
+            "reason": followup.get(
+                "reason"
+            ),
+            "command": " ".join(
+                str(value)
+                for value
+                in followup.get(
+                    "command_preview",
+                    [],
+                )
+            ),
+        }
+
+        if followup.get(
+            "verification_result"
+        ):
+            data["verification"] = (
+                self._serialize_verification(
+                    followup[
+                        "verification_result"
+                    ]
+                )
+            )
+
+        if followup.get(
+            "risk_result"
+        ):
+            data["risk_analysis"] = (
+                self._serialize_risk(
+                    followup[
+                        "risk_result"
+                    ]
+                )
+            )
+
+        if followup.get(
+            "execution_result"
+        ):
+            data["execution"] = (
+                self._serialize_execution(
+                    followup[
+                        "execution_result"
+                    ]
+                )
+            )
+
+        return data
+
+    def _serialize_verification(
+        self,
+        verification: Any,
+    ) -> dict[str, Any]:
+        if verification is None:
+            return {
+                "approved": False,
+                "issues": [],
+            }
+
+        return {
+            "approved": bool(
+                getattr(
+                    verification,
+                    "approved",
+                    False,
+                )
+            ),
+            "issues": [
+                {
+                    "rule_id": str(
+                        getattr(
+                            issue,
+                            "rule_id",
+                            "",
+                        )
+                    ),
+                    "severity": str(
+                        getattr(
+                            issue,
+                            "severity",
+                            "",
+                        )
+                    ),
+                    "stage": str(
+                        getattr(
+                            issue,
+                            "stage",
+                            "",
+                        )
+                    ),
+                    "message": str(
+                        getattr(
+                            issue,
+                            "message",
+                            "",
+                        )
+                    ),
+                }
+                for issue
+                in (
+                    getattr(
+                        verification,
+                        "issues",
+                        [],
+                    )
+                    or []
+                )
+            ],
+        }
+
+    def _serialize_risk(
+        self,
+        risk: Any,
+    ) -> dict[str, Any]:
+        if risk is None:
+            return {
+                "score": None,
+                "level": "UNKNOWN",
+                "decision": "unknown",
+                "factors": [],
+            }
+
+        return {
+            "score": self._value(
+                getattr(
+                    risk,
+                    "score",
+                    None,
+                )
+            ),
+            "level": str(
+                getattr(
+                    risk,
+                    "level",
+                    "UNKNOWN",
+                )
+            ),
+            "decision": str(
+                getattr(
+                    risk,
+                    "decision",
+                    "unknown",
+                )
+            ),
+            "factors": [
+                {
+                    "factor_id": str(
+                        getattr(
+                            factor,
+                            "factor_id",
+                            "",
+                        )
+                    ),
+                    "category": str(
+                        getattr(
+                            factor,
+                            "category",
+                            "",
+                        )
+                    ),
+                    "description": str(
+                        getattr(
+                            factor,
+                            "description",
+                            "",
+                        )
+                    ),
+                    "score": self._value(
+                        getattr(
+                            factor,
+                            "score",
+                            0,
+                        )
+                    ),
+                }
+                for factor
+                in (
+                    getattr(
+                        risk,
+                        "factors",
+                        [],
+                    )
+                    or []
+                )
+            ],
+        }
+
+    def _serialize_execution(
+        self,
+        execution: Any,
+    ) -> dict[str, Any]:
+        if execution is None:
+            return {
+                "success": False,
+                "error": "No execution result",
+            }
+
+        return {
+            "success": bool(
+                getattr(
+                    execution,
+                    "success",
+                    False,
+                )
+            ),
+            "error": self._value(
+                getattr(
+                    execution,
+                    "error",
+                    None,
+                )
+            ),
+            "return_code": self._value(
+                getattr(
+                    execution,
+                    "return_code",
+                    None,
+                )
+            ),
+            "raw_output_file": self._value(
+                getattr(
+                    execution,
+                    "raw_output_file",
+                    None,
+                )
+            ),
+            "parsed_output_file": self._value(
+                getattr(
+                    execution,
+                    "parsed_output_file",
+                    None,
+                )
+            ),
+        }
+
+    def _extract_services(
+        self,
+        parsed_output: dict[str, Any],
+    ) -> list[dict[str, Any]]:
+        services = []
+
+        for host in (
+            parsed_output.get(
+                "hosts",
+                [],
+            )
+            or []
+        ):
+            for port in (
+                host.get(
+                    "open_ports",
+                    [],
+                )
+                or []
+            ):
+                services.append(
+                    {
+                        "port": port.get(
+                            "port"
+                        ),
+                        "protocol": port.get(
+                            "protocol",
+                            "tcp",
+                        ),
+                        "state": port.get(
+                            "state",
+                            "open",
+                        ),
+                        "service": port.get(
+                            "service"
+                        ),
+                        "product": port.get(
+                            "product"
+                        ),
+                        "version": port.get(
+                            "version"
+                        ),
+                    }
+                )
+
+        return services
+
+    def _render_html(
+        self,
+        data: dict[str, Any],
+    ) -> str:
+        summary = data["summary"]
+        session = data["session"]
+
+        scans_html = "".join(
+            self._render_scan(
+                scan
+            )
+            for scan
+            in data["scans"]
+        )
+
+        discovery_html = (
+            self._render_discovery(
+                data["discovery"]
+            )
+            if data["discovery"]
+            else (
+                "<div class='card'><h2>Host Discovery</h2>"
+                "<p>Not required for a single-IP target.</p></div>"
+            )
+        )
+
+        return f"""<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>PenAssist Security Assessment Report</title>
+<style>
+body {{
+    margin: 0;
+    background: #f4f6f8;
+    color: #1f2933;
+    font-family: Arial, Helvetica, sans-serif;
+}}
+.container {{
+    width: 94%;
+    max-width: 1500px;
+    margin: 28px auto;
+}}
+.header {{
+    padding: 28px;
+    border-radius: 8px;
+    background: #172b4d;
+    color: white;
+}}
+.card {{
+    margin-top: 20px;
+    padding: 22px;
+    background: white;
+    border-radius: 8px;
+    box-shadow: 0 2px 8px rgba(0,0,0,.08);
+}}
+.grid {{
+    display: grid;
+    grid-template-columns: repeat(auto-fit, minmax(180px,1fr));
+    gap: 12px;
+}}
+.box {{
+    padding: 15px;
+    background: #edf2f7;
+    border-radius: 6px;
+}}
+.box span {{
+    display: block;
+    margin-top: 8px;
+    font-size: 22px;
+    font-weight: bold;
+}}
+table {{
+    width: 100%;
+    border-collapse: collapse;
+    margin-top: 12px;
+}}
+th, td {{
+    border: 1px solid #d9e2ec;
+    padding: 9px;
+    text-align: left;
+    vertical-align: top;
+}}
+th {{
+    background: #e7edf3;
+}}
+.table-wrap {{
+    overflow-x: auto;
+}}
+.notice {{
+    margin-top: 15px;
+    padding: 13px;
+    background: #eef3f7;
+    border-left: 5px solid #52616b;
+}}
+.warning {{
+    color: #9a6700;
+}}
+.error {{
+    color: #b42318;
+}}
+code {{
+    background: #edf2f7;
+    padding: 4px 7px;
+    border-radius: 4px;
+    word-break: break-all;
+}}
+pre {{
+    background: #edf2f7;
+    padding: 12px;
+    border-radius: 4px;
+    white-space: pre-wrap;
+    word-break: break-word;
+    max-height: 420px;
+    overflow-y: auto;
+}}
+ul, ol {{
+    line-height: 1.45;
+}}
+</style>
+</head>
+<body>
+<div class="container">
+
+<div class="header">
+<h1>PenAssist Security Assessment Report</h1>
+<p>Session: {self._escape(session["session_id"])}</p>
+<p>Target: {self._escape(session["requested_target"])}</p>
+<p>Pipeline: Nmap → Validation → Web Discovery → OpenAI → SQLi / HTML Reflection → Metasploit</p>
+</div>
+
+<div class="notice">
+SearchSploit is no longer used in the active vulnerability path.
+Nuclei runs only against real web services using technology-aware
+template selection, while forward proxies use a dedicated low-risk
+access-control check. Nuclei duplicates are consolidated before
+reporting. Discovered secret values are redacted before persistent
+validation output, AI reasoning and report generation. NO_FINDING means
+a check completed without a reportable condition; it is not proof that
+the service is secure.
+</div>
+
+<div class="card">
+<h2>Session Summary</h2>
+<div class="grid">
+<div class="box">Live Hosts<span>{summary["live_hosts"]}</span></div>
+<div class="box">Hosts Scanned<span>{summary["hosts_scanned"]}</span></div>
+<div class="box">Open Ports<span>{summary["open_ports"]}</span></div>
+<div class="box">Validation Records<span>{summary["validation_records"]}</span></div>
+<div class="box">Matched Findings<span>{summary["matched_findings"]}</span></div>
+<div class="box">Observations<span>{summary["observations"]}</span></div>
+<div class="box">No Finding<span>{summary["no_findings"]}</span></div>
+<div class="box">Nuclei Matches<span>{summary["nuclei_matches"]}</span></div>
+<div class="box">Proxy Checks<span>{summary["proxy_checks"]}</span></div>
+<div class="box">Follow-Ups<span>{summary["controlled_followups_completed"]}</span></div>
+<div class="box">Metasploit Checks<span>{summary["metasploit_checks_completed"]}</span></div>
+<div class="box">Web Tests<span>{summary["web_checks_completed"]}</span></div>
+<div class="box">SQLi Verified by Tool<span>{summary["confirmed_sqli"]}</span></div>
+<div class="box">HTML Reflection<span>{summary["confirmed_html_reflection"]}</span></div>
+</div>
+</div>
+
+{discovery_html}
+{scans_html}
+
+</div>
+</body>
+</html>
+"""
+
+    def _render_discovery(
+        self,
+        discovery: dict[str, Any],
+    ) -> str:
+        rows = "".join(
+            (
+                "<tr>"
+                f"<td>{index}</td>"
+                f"<td>{self._escape(host)}</td>"
+                "<td>UP</td>"
+                "</tr>"
+            )
+            for index, host
+            in enumerate(
+                discovery.get(
+                    "live_hosts",
+                    [],
+                ),
+                start=1,
+            )
+        )
+
+        if not rows:
+            rows = (
+                "<tr><td colspan='3'>"
+                "No live hosts discovered."
+                "</td></tr>"
+            )
+
+        return f"""
+<div class="card">
+<h2>Host Discovery</h2>
+<p><strong>Command:</strong>
+<code>{self._escape(discovery.get("command"))}</code></p>
+<div class="table-wrap">
+<table>
+<thead><tr><th>#</th><th>Host</th><th>Status</th></tr></thead>
+<tbody>{rows}</tbody>
+</table>
+</div>
+</div>
+"""
+
+    def _render_scan(
+        self,
+        scan: dict[str, Any],
+    ) -> str:
+        services = "".join(
+            f"""
+<tr>
+<td>{self._escape(item.get("port"))}/{self._escape(item.get("protocol"))}</td>
+<td>{self._escape(item.get("service"))}</td>
+<td>{self._escape(item.get("product"))}</td>
+<td>{self._escape(item.get("version"))}</td>
+</tr>
+"""
+            for item in (
+                scan["summary"].get(
+                    "services",
+                    [],
+                )
+            )
+        )
+
+        if not services:
+            services = (
+                "<tr><td colspan='4'>"
+                "No open services recorded."
+                "</td></tr>"
+            )
+
+        validation = scan["validation"]
+
+        finding_rows = "".join(
+            f"""
+<tr>
+<td>{self._escape(item.get("source"))}</td>
+<td>{self._escape(item.get("port"))}</td>
+<td>{self._escape(item.get("service"))}</td>
+<td>{self._escape(item.get("check_id"))}</td>
+<td>{self._escape(item.get("name"))}</td>
+<td>{self._render_evidence(item.get("evidence") or [])}</td>
+<td>{self._escape(item.get("severity"))}</td>
+<td>{self._escape(", ".join(item.get("cve_ids") or []))}</td>
+<td>{self._escape(item.get("status"))}</td>
+<td>{self._escape(item.get("confidence"))}</td>
+</tr>
+"""
+            for item in validation.get(
+                "findings",
+                [],
+            )
+        )
+
+        if not finding_rows:
+            finding_rows = (
+                "<tr><td colspan='10'>"
+                "No Nuclei matches or NSE observations were returned."
+                "</td></tr>"
+            )
+
+        error_html = "".join(
+            f"<p class='warning'>Warning: {self._escape(error)}</p>"
+            for error in validation.get(
+                "errors",
+                [],
+            )
+        )
+
+        return f"""
+<div class="card">
+<h2>Host: {self._escape(scan["target"])}</h2>
+
+<h3>Nmap Reconnaissance</h3>
+<p><strong>Command:</strong>
+<code>{self._escape(scan["command"]["full_command"])}</code></p>
+
+<div class="table-wrap">
+<table>
+<thead>
+<tr>
+<th>Port</th>
+<th>Service</th>
+<th>Product</th>
+<th>Version</th>
+</tr>
+</thead>
+<tbody>{services}</tbody>
+</table>
+</div>
+
+<h3>Validation Engine</h3>
+<p>
+Checks run: {validation["checks_run"]} |
+Nuclei targets: {validation["nuclei_targets"]} |
+Safe NSE checks: {validation["nse_checks"]} |
+Proxy checks: {validation["proxy_checks"]} |
+Records: {validation["finding_count"]} |
+MATCHED: {validation["matched_count"]} |
+OBSERVED: {validation["observed_count"]} |
+NO_FINDING: {validation["no_finding_count"]} |
+ERROR: {validation["error_count"]}
+</p>
+
+{error_html}
+
+<div class="table-wrap">
+<table>
+<thead>
+<tr>
+<th>Source</th>
+<th>Port</th>
+<th>Service</th>
+<th>Check ID</th>
+<th>Finding / Observation</th>
+<th>Evidence</th>
+<th>Severity</th>
+<th>CVE</th>
+<th>Status</th>
+<th>Confidence</th>
+</tr>
+</thead>
+<tbody>{finding_rows}</tbody>
+</table>
+</div>
+
+{self._render_ai(scan)}
+{self._render_controlled_followups(scan.get("controlled_followups") or ([scan.get("controlled_followup")] if scan.get("controlled_followup") else []))}
+{self._render_metasploit(scan.get("metasploit_results") or [])}
+{self._render_web_attacks(scan)}
+{self._render_replanning(scan.get("replanning"))}
+
+</div>
+"""
+
+    def _render_replanning(self, record: dict[str, Any] | None) -> str:
+        if not record:
+            return ""
+        rows = []
+        for event in record.get("trace", [])[:30]:
+            outcome = event.get("outcome") or {}
+            rows.append("<tr><td>" + self._escape(event.get("step")) +
+                        "</td><td>" + self._escape(event.get("proposed_id")) +
+                        "</td><td>" + self._escape(event.get("event")) +
+                        "</td><td>" + self._escape(event.get("rationale")) +
+                        "</td><td>" + self._escape(outcome.get("finding")) + "</td></tr>")
+        return ("<h3>Autonomous Evidence-Based Replanning (Human Supervised)</h3>"
+                "<p>Planner: " + self._escape(record.get("model")) +
+                " | Stop reason: " + self._escape(record.get("stop_reason")) +
+                " | Decision log: <code>" + self._escape(record.get("audit_file")) +
+                "</code></p><div class='table-wrap'><table><tr><th>Step</th>"
+                "<th>Selected action</th><th>Gate</th><th>AI rationale</th><th>Outcome</th></tr>"+
+                "".join(rows) + "</table></div>")
+
+    def _render_web_attacks(self, scan: dict[str, Any]) -> str:
+        surface = scan.get("attack_surface") or {}
+        results = scan.get("web_attack_results") or []
+        if not surface and not results:
+            return ""
+        forms = surface.get("forms", [])
+        rows = "".join(
+            "<tr><td>"+self._escape(f.get("method"))+"</td><td>"+self._escape(f.get("url"))+
+            "</td><td>"+self._escape(", ".join(f.get("parameters", {})))+"</td><td>"+
+            self._escape(", ".join(f.get("candidate_tests", [])))+"</td></tr>"
+            for f in forms[:40]
+        ) or "<tr><td colspan='4'>No forms discovered</td></tr>"
+        result_html = "".join(
+            "<div class='card'><h4>"+self._escape(r.get("kind"))+" — "+self._escape(r.get("finding"))+"</h4>"+
+            "<p>URL: "+self._escape(r.get("url"))+" | Parameter: "+self._escape(r.get("parameter"))+
+            " | Risk: "+self._escape(r.get("risk"))+" | Approval: "+self._escape(r.get("approval"))+
+            " | Status: "+self._escape(r.get("status"))+"</p>"+
+            "<p>Evidence file: <code>"+self._escape(r.get("evidence_file"))+"</code></p>"+
+            "<p>Techniques: "+self._escape(", ".join(r.get("techniques", [])))+"</p>"+
+            "<p>"+self._escape(r.get("evidence_note") or r.get("error"))+"</p></div>"
+            for r in results
+        ) or "<p>No application test executed.</p>"
+        return ("<h3>Application-Aware Security Testing</h3><p>Scope: <code>"+
+                self._escape(scan.get("web_target"))+"</code> | Pages: "+
+                self._escape(len(surface.get("pages", [])))+" | Forms: "+self._escape(len(forms))+
+                "</p><div class='table-wrap'><table><tr><th>Method</th><th>URL</th><th>Inputs</th>"+
+                "<th>Candidate tests (not findings)</th></tr>"+rows+"</table></div>"+result_html)
+
+    def _render_ai(
+        self,
+        scan: dict[str, Any],
+    ) -> str:
+        ai = scan.get(
+            "ai_reasoning"
+        )
+
+        if ai is None:
+            return f"""
+<h3>AI Reasoning</h3>
+<p class="error">
+AI reasoning unavailable:
+{self._escape(scan.get("ai_error") or "No AI result returned.")}
+</p>
+"""
+
+        findings = "".join(
+            f"<li>{self._escape(value)}</li>"
+            for value in ai.get(
+                "prioritized_findings",
+                [],
+            )
+        )
+
+        hypotheses = "".join(
+            f"""
+<tr>
+<td>{self._escape(item.get("title"))}</td>
+<td>{self._escape(item.get("port"))}</td>
+<td>{self._escape(item.get("service"))}</td>
+<td>{self._escape(item.get("category"))}</td>
+<td>{self._escape(", ".join(item.get("suggested_tools") or []))}</td>
+<td>{self._escape(item.get("confidence"))}</td>
+<td>{self._escape(item.get("risk"))}</td>
+<td>{self._escape(item.get("validation_goal"))}</td>
+</tr>
+"""
+            for item in ai.get(
+                "attack_hypotheses",
+                [],
+            )
+        )
+
+        if not hypotheses:
+            hypotheses = (
+                "<tr><td colspan='8'>"
+                "No attack/test hypotheses generated."
+                "</td></tr>"
+            )
+
+        limitations = "".join(
+            f"<li>{self._escape(value)}</li>"
+            for value in ai.get(
+                "limitations",
+                [],
+            )
+        )
+
+        action = ai.get(
+            "recommended_action",
+            {},
+        )
+
+        return f"""
+<h3>AI Assessment</h3>
+<p>{self._escape(ai.get("assessment_summary"))}</p>
+
+<h4>Prioritized Findings</h4>
+<ol>{findings or "<li>None</li>"}</ol>
+
+<h4>Possible Attack / Test Paths</h4>
+<div class="table-wrap">
+<table>
+<thead>
+<tr>
+<th>Path</th>
+<th>Port</th>
+<th>Service</th>
+<th>Category</th>
+<th>Suggested Tools</th>
+<th>Confidence</th>
+<th>Validation Risk</th>
+<th>Validation Goal</th>
+</tr>
+</thead>
+<tbody>{hypotheses}</tbody>
+</table>
+</div>
+
+<h4>Advisory Reconnaissance Recommendation</h4>
+<table>
+<tr><th>Action</th><td>{self._escape(action.get("action"))}</td></tr>
+<tr><th>Tool</th><td>{self._escape(action.get("tool"))}</td></tr>
+<tr><th>Arguments</th><td>{self._escape(" ".join(action.get("arguments") or []))}</td></tr>
+<tr><th>Purpose</th><td>{self._escape(action.get("purpose"))}</td></tr>
+<tr><th>Confidence</th><td>{self._escape(action.get("confidence"))}</td></tr>
+<tr><th>Rationale</th><td>{self._escape(action.get("rationale"))}</td></tr>
+</table>
+
+<h4>Limitations</h4>
+<ul>{limitations or "<li>None stated</li>"}</ul>
+
+"""
+
+    def _render_controlled_followups(self, followups: list[dict[str, Any]]) -> str:
+        if not followups:
+            return "<h4>Controlled Follow-Ups</h4><p>No actions selected.</p>"
+        return "".join(self._render_controlled_followup(item) for item in followups)
+
+    def _render_metasploit(self, results: list[dict[str, Any]]) -> str:
+        if not results:
+            return "<h4>Metasploit</h4><p>No Metasploit paths executed.</p>"
+        parts = ["<h4>Metasploit Auxiliary Validation</h4>"]
+        for item in results:
+            fields = {
+                "Status": item.get("status"),
+                "Module": item.get("module"),
+                "Target": f"{item.get('target', '-')}:{item.get('port', '-')}",
+                "Application Path": item.get("application_path", "/"),
+                "Risk": item.get("risk"),
+                "Execution Mode": item.get("mode"),
+                "Command": item.get("command"),
+                "Resource File": item.get("resource_file"),
+                "Evidence File": item.get("evidence_file"),
+                "Error": item.get("error"),
+                "Interpretation": item.get("interpretation", "Scanner activity is not proof of exploitation."),
+            }
+            parts.append("<table>" + "".join(
+                f"<tr><th>{self._escape(k)}</th><td>{self._escape(v)}</td></tr>"
+                for k, v in fields.items()
+            ) + "</table>")
+            parts.append("<h5>Redacted Metasploit Output</h5><pre>" +
+                         self._escape(item.get("stdout_excerpt") or "-") + "</pre>")
+        return "".join(parts)
+
+    def _render_controlled_followup(
+        self,
+        followup: dict[str, Any] | None,
+    ) -> str:
+        if not followup:
+            return (
+                "<h4>Controlled Follow-Up</h4>"
+                "<p>No controlled follow-up was executed.</p>"
+            )
+
+        status = self._escape(
+            followup.get(
+                "status"
+            )
+        )
+
+        hypothesis = self._escape(
+            followup.get(
+                "hypothesis_title"
+            )
+        )
+
+        action_label = self._escape(
+            followup.get(
+                "action_label"
+            )
+            or followup.get(
+                "action_id"
+            )
+        )
+
+        tool = self._escape(
+            followup.get(
+                "tool"
+            )
+        )
+
+        command = self._escape(
+            followup.get(
+                "command"
+            )
+            or "-"
+        )
+
+        risk = (
+            followup.get(
+                "risk_analysis"
+            )
+            or {}
+        )
+
+        execution = (
+            followup.get(
+                "execution"
+            )
+            or {}
+        )
+
+        stdout_excerpt = self._escape(
+            execution.get(
+                "stdout_excerpt"
+            )
+            or "-"
+        )
+
+        stderr_excerpt = self._escape(
+            execution.get(
+                "stderr_excerpt"
+            )
+            or "-"
+        )
+
+        output_file = self._escape(
+            execution.get(
+                "output_file"
+            )
+            or "-"
+        )
+
+        error = self._escape(
+            execution.get(
+                "error"
+            )
+            or "-"
+        )
+
+        return f"""
+<h4>Controlled Follow-Up</h4>
+<table>
+<tr><th>Status</th><td>{status}</td></tr>
+<tr><th>Selected Hypothesis</th><td>{hypothesis}</td></tr>
+<tr><th>Action</th><td>{action_label}</td></tr>
+<tr><th>Tool</th><td>{tool}</td></tr>
+<tr><th>Risk</th><td>{self._escape(risk.get("level"))} ({self._escape(risk.get("score"))})</td></tr>
+<tr><th>Decision</th><td>{self._escape(risk.get("decision"))}</td></tr>
+<tr><th>Command</th><td><code>{command}</code></td></tr>
+<tr><th>Evidence File</th><td>{output_file}</td></tr>
+<tr><th>Error</th><td>{error}</td></tr>
+</table>
+
+<h5>Redacted STDOUT Excerpt</h5>
+<pre>{stdout_excerpt}</pre>
+
+<h5>Redacted STDERR Excerpt</h5>
+<pre>{stderr_excerpt}</pre>
+"""
+
+    def _render_ai_followup(
+        self,
+        followup: dict[str, Any] | None,
+    ) -> str:
+        if not followup:
+            return (
+                "<h4>AI Follow-Up</h4>"
+                "<p>No AI-proposed Nmap follow-up was executed.</p>"
+            )
+
+        return f"""
+<h4>AI Follow-Up</h4>
+<p>Status: {self._escape(followup.get("status"))}</p>
+<p>Command:
+<code>{self._escape(followup.get("command") or "-")}</code></p>
+"""
+
+    def _render_evidence(
+        self,
+        evidence: list[Any],
+    ) -> str:
+        if not evidence:
+            return "-"
+
+        rendered = [
+            self._escape(value)
+            for value in evidence[:12]
+            if str(value).strip()
+        ]
+
+        if not rendered:
+            return "-"
+
+        return "<br>".join(
+            rendered
+        )
+
+    def _escape(
+        self,
+        value: Any,
+    ) -> str:
+        if value is None:
+            return "-"
+
+        return html.escape(
+            str(value)
+        )
+
+    def _value(
+        self,
+        value: Any,
+    ) -> Any:
+        if value is None:
+            return None
+
+        if isinstance(
+            value,
+            Path,
+        ):
+            return str(
+                value
+            )
+
+        if isinstance(
+            value,
+            datetime,
+        ):
+            return value.isoformat()
+
+        return value

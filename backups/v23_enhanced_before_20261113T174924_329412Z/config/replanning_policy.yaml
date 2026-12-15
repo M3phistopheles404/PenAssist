@@ -1,0 +1,11 @@
+# PenAssist v2.2 bounded AI evidence-based replanning
+# The AI only SELECTS an action ID. It cannot supply shell commands, URLs or payloads.
+enabled: true
+max_steps: 4
+max_ai_decisions: 6
+max_session_seconds: 600
+max_consecutive_errors: 2
+allow_http_status_confirmation: false
+# Per-action, case-sensitive YES approval is mandatory.
+# SQLi stays detection-only (v2.1 web_attack_policy.yaml); HTML reflection runs no JavaScript.
+# HIGH, exploitation payloads, data extraction, login attacks, and post-exploitation are unavailable.

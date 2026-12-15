@@ -1,0 +1,20 @@
+# PenAssist supervised Metasploit control policy.
+# Only single private IP endpoints observed by Nmap are supported.
+# Every CHECK requires interactive authorization; checks may still change state.
+enable_module_checks: true
+metasploit_timeout_seconds: 120
+
+# Exploit attempts are disabled until an operator reviews a specific module,
+# records independently confirmed CVE evidence, and approves an exact endpoint.
+# Never enable this for arbitrary product-name-only matching.
+enable_exploit_execution: false
+approved_exploit_modules: {}
+
+# Example POLICY SHAPE ONLY (commented, not enabled):
+# approved_exploit_modules:
+#   exploit/vendor/service/reviewed_module:
+#     approved_target: 192.168.56.10
+#     approved_port: 1234
+#     required_cves: [CVE-YYYY-NNNN]
+#     non_destructive_review_completed: true
+#     options: {TARGETURI: /}

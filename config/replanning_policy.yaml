@@ -1,0 +1,27 @@
+# PenAssist v2.3: cross-service human-supervised, evidence-based replanning.
+# The AI chooses one existing action ID per step; local code constructs all probes.
+enabled: true
+max_steps: 6
+max_ai_decisions: 9
+max_session_seconds: 600
+max_consecutive_errors: 2
+max_service_candidates: 18
+service_timeout_seconds: 25
+service_max_output_bytes: 32768
+# This host-root check is only offered when the matched Nuclei finding concerns
+# the SAME host/port as the explicitly supplied web target.
+allow_http_status_confirmation: false
+# Explicit individual approval (YES/yes/Yes) remains mandatory for EVERY test.
+# Disable actions here to exclude them from the local AI choice list.
+service_actions:
+  FTP_BANNER: true
+  SSH_ALGORITHMS: true
+  SMB_SIGNING: true
+  SMB_GUEST_LIST: true
+  HTTP_IDENTITY: true
+  # Requires an exact same-origin source URL from a matched Nuclei finding;
+  # never saves the actual matched token.
+  HTTP_SECRET_PATTERN: true
+  # Off by default because this sends a request to a third-party test destination
+  # through the discovered proxy. Opt in only when explicitly authorized.
+  PROXY_ACL: false

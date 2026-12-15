@@ -1,0 +1,28 @@
+enabled: true
+
+# Current cost-sensitive OpenAI model suitable for structured
+# reasoning in this prototype.
+# Override without editing code:
+# export OPENAI_MODEL="gpt-5.6-terra"
+model: gpt-5.6-luna
+
+# Limit vulnerability metadata sent to the API.
+max_candidates: 20
+
+# Phase 1 AI may recommend only one Nmap follow-up.
+allowed_tools:
+  - nmap
+
+# This is intentionally narrower than the main Command Verifier policy.
+allowed_arguments:
+  - -sV
+  - -Pn
+  - --version-light
+  - -p
+  - --top-ports
+  - -T4
+
+# These arguments require one following value.
+value_options:
+  - -p
+  - --top-ports

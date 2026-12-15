@@ -1,0 +1,66 @@
+tools:
+  nmap:
+    name: nmap
+    executable: nmap
+    enabled: true
+
+    description: Network discovery and service reconnaissance tool
+
+    allowed_phases:
+      - reconnaissance
+
+    allowed_flags:
+      - -sV
+      - -Pn
+      - -sC
+      - -T2
+      - -T3
+      - -T4
+      - --version-light
+      - --top-ports
+      - -p
+      - -oX
+
+    flags_requiring_values:
+      - --top-ports
+      - -p
+      - -oX
+
+    internally_managed_flags:
+      - -oX
+
+    blocked_flags:
+      - -T5
+      - -A
+      - -sS
+      - -sU
+      - --script
+      - --script-args
+      - --spoof-mac
+      - -D
+      - -S
+      - -e
+      - --data
+      - --data-string
+      - --data-length
+      - --badsum
+
+    default_args:
+      - -sV
+      - -Pn
+      - --version-light
+    
+    allowed_args:
+    - -sn
+    - -sV
+    - -Pn
+    - --version-light
+    - -T4
+    - -p
+    - --top-ports
+    - --host-timeout
+    - --max-retries
+
+    timeout: 600
+    risk: LOW
+    parser: nmap_xml

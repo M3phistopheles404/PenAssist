@@ -1,0 +1,33 @@
+{
+    "tool_name": "nmap",
+    "target": "192.168.100.5",
+    "command": [
+        "nmap",
+        "-sV",
+        "-Pn",
+        "192.168.100.5"
+    ],
+    "success": true,
+    "error": "",
+    "raw_output": "Starting Nmap 7.99 ( https://nmap.org ) at 2026-07-04 11:49 -0400\nNmap scan report for 192.168.100.5\nHost is up (0.00086s latency).\nNot shown: 997 closed tcp ports (reset)\nPORT    STATE SERVICE VERSION\n22/tcp  open  ssh     OpenSSH 6.0p1 Debian 4+deb7u7 (protocol 2.0)\n80/tcp  open  http    Apache httpd 2.2.22 ((Debian))\n111/tcp open  rpcbind 2-4 (RPC #100000)\nMAC Address: 08:00:27:0F:32:D1 (Oracle VirtualBox virtual NIC)\nService Info: OS: Linux; CPE: cpe:/o:linux:linux_kernel\n\nService detection performed. Please report any incorrect results at https://nmap.org/submit/ .\nNmap done: 1 IP address (1 host up) scanned in 17.81 seconds\n",
+    "parsed_output": {
+        "open_ports": [
+            {
+                "port": 22,
+                "service": "ssh",
+                "version": "OpenSSH 6.0p1 Debian 4+deb7u7 (protocol 2.0)"
+            },
+            {
+                "port": 80,
+                "service": "http",
+                "version": "Apache httpd 2.2.22 ((Debian))"
+            },
+            {
+                "port": 111,
+                "service": "rpcbind",
+                "version": "2-4 (RPC #100000)"
+            }
+        ],
+        "total_open_ports": 3
+    }
+}

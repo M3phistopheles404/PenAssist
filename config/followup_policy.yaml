@@ -1,0 +1,58 @@
+thresholds:
+  low_max: 20
+  medium_max: 50
+
+general:
+  max_followups_per_host: 8
+  max_output_chars: 200000
+
+actions:
+  http_headers:
+    enabled: true
+    label: HTTP response headers
+    description: Send a bounded HEAD request to the observed HTTP service.
+    tool: curl
+    risk_score: 8
+    timeout_seconds: 20
+
+  http_snapshot:
+    enabled: true
+    label: Bounded HTTP content snapshot
+    description: Fetch a bounded response body for evidence collection; secrets are redacted before storage.
+    tool: curl
+    risk_score: 12
+    timeout_seconds: 20
+    max_bytes: 262144
+
+  web_fingerprint:
+    enabled: true
+    label: WhatWeb stealth fingerprint
+    description: Run WhatWeb at aggression level 1 with one worker against the observed web service.
+    tool: whatweb
+    risk_score: 12
+    timeout_seconds: 30
+
+  ssh_audit:
+    enabled: true
+    label: SSH configuration audit
+    description: Run a standard ssh-audit server configuration check; rate tests and DHEat are never enabled.
+    tool: ssh-audit
+    risk_score: 14
+    timeout_seconds: 30
+
+  smb_guest_shares:
+    enabled: true
+    label: Anonymous SMB share listing
+    description: Request the server share list without supplying credentials or a password.
+    tool: smbclient
+    risk_score: 28
+    timeout_seconds: 30
+
+  proxy_access_recheck:
+    enabled: true
+    label: Forward-proxy access re-check
+    description: Send one unauthenticated HEAD request through the proxy to the configured benign public destination.
+    tool: curl
+    risk_score: 16
+    timeout_seconds: 20
+    test_url: http://example.com/

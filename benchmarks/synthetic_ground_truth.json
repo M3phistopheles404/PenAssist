@@ -1,0 +1,8 @@
+{
+  "name": "SYNTHETIC-OFFLINE-EXAMPLE-NOT-A-LIVE-PENTEST",
+  "cases": [
+    {"id":"LAB-SQLI-01", "kind":"SQLI", "url_path":"/DVWA/vulnerabilities/sqli/", "parameter":"id", "expected_positive":true, "positive_findings":["SQLI_CONFIRMED_BY_TOOL"]},
+    {"id":"LAB-XSS-REFLECT-01", "kind":"HTML_REFLECTION", "url_path":"/DVWA/vulnerabilities/xss_r/", "parameter":"name", "expected_positive":true, "positive_findings":["HTML_REFLECTION_CONFIRMED"]},
+    {"id":"LAB-SSH-01", "kind":"SSH_ALGORITHMS", "port":22, "expected_positive":false, "positive_findings":["SSH_WEAK_ALGORITHMS_CONFIRMED"]}
+  ]
+}

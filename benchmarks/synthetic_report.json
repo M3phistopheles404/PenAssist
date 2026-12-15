@@ -1,0 +1,9 @@
+{
+  "report_information":{"title":"Synthetic offline illustration, not real execution"},
+  "scans":[{"web_attack_results":[
+    {"id":"EXAMPLE-1","kind":"SQLI","url":"http://10.0.2.15/DVWA/vulnerabilities/sqli/","parameter":"id","status":"COMPLETED","finding":"SQLI_CONFIRMED_BY_TOOL"},
+    {"id":"EXAMPLE-2","kind":"HTML_REFLECTION","url":"http://10.0.2.15/DVWA/vulnerabilities/xss_r/","parameter":"name","status":"COMPLETED","finding":"HTML_REFLECTION_CONFIRMED"}
+  ],"replanning":{"results":[
+    {"id":"EXAMPLE-3","kind":"SSH_ALGORITHMS","port":22,"status":"COMPLETED","finding":"SSH_ALGORITHMS_ENUMERATED"}
+  ]}}]
+}

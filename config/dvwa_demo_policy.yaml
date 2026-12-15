@@ -1,0 +1,10 @@
+# Off by default. Enable ONLY for your own intentionally vulnerable DVWA lab.
+# The fixed proof runs in a separate manually approved stage (never AI chosen).
+enabled: true
+# Exact IP allow-list; no DNS, public IPs, VPN targets, or wildcards accepted.
+# Change only if your own isolated DVWA address changes.
+allowed_hosts:
+  - "127.0.0.1"
+  - "10.0.2.15"
+timeout_seconds: 8
+max_response_bytes: 65536

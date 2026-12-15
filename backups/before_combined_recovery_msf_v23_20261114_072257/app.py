@@ -1,0 +1,1607 @@
+import ipaddress
+import sys
+import yaml
+from pathlib import Path
+from typing import Any
+
+from core.ai_reasoner import AIReasoner
+from core.executor import Executor
+from core.followup_executor import FollowupExecutor
+from core.metasploit_integration import MetasploitIntegration
+from core.followup_planner import FollowupPlanner
+from core.followup_risk_analyzer import FollowupRiskAnalyzer
+from core.followup_verifier import FollowupVerifier
+from core.registry import ToolRegistry
+from core.report_generator import ReportGenerator
+from core.risk_analyzer import RiskAnalyzer
+from core.session_manager import SessionManager
+from core.verifier import CommandVerifier
+from core.validation_engine import ValidationEngine
+from core.web_target import WebTarget
+from core.web_discovery import WebDiscovery
+from core.web_attack_menu import interactive_web_attacks
+from core.evidence_replanner import EvidenceReplanner
+from core.dvwa_lab_suite import interactive_dvwa_lab_suite
+from core.dvwa_exploit_catalog import build_exploit_catalog
+from core.layman_explanations import finding_explanation, action_explanation
+
+from models.command import Command
+from models.validation_result import ValidationResult
+
+
+def validate_target(target: str) -> str:
+    target = target.strip()
+
+    if not target:
+        raise ValueError("Target cannot be empty.")
+
+    try:
+        if "/" in target:
+            network = ipaddress.ip_network(target, strict=False)
+
+            if not network.is_private:
+                raise ValueError("Only private lab networks are allowed.")
+
+            if network.network_address.is_loopback:
+                raise ValueError("Loopback networks are not allowed.")
+
+            if network.network_address.is_multicast:
+                raise ValueError("Multicast networks are not allowed.")
+
+            if network.num_addresses > 4096:
+                raise ValueError(
+                    "Network is too large for this prototype. "
+                    "Use /20 or a smaller address range."
+                )
+
+            return str(network)
+
+        ip = ipaddress.ip_address(target)
+
+        if not ip.is_private:
+            raise ValueError("Only private lab IP addresses are allowed.")
+
+        if ip.is_loopback or ip.is_multicast or ip.is_unspecified:
+            raise ValueError("Target address type is not allowed.")
+
+        return str(ip)
+
+    except ValueError as error:
+        raise ValueError(f"Invalid target: {error}") from error
+
+
+def is_network_target(target: str) -> bool:
+    return "/" in target
+
+
+def format_score(score: int) -> str:
+    return f"+{score}" if score > 0 else str(score)
+
+
+def display_verification_issues(verification_result: Any) -> None:
+    for issue in getattr(verification_result, "issues", []) or []:
+        print(
+            f"- [{getattr(issue, 'severity', 'UNKNOWN')}] "
+            f"{getattr(issue, 'rule_id', 'UNKNOWN')} | "
+            f"{getattr(issue, 'stage', 'verification')}: "
+            f"{getattr(issue, 'message', '')}"
+        )
+
+
+def display_risk_result(risk_result: Any) -> None:
+    print(f"[+] Risk score: {getattr(risk_result, 'score', 0)}")
+    print(f"[+] Risk level: {getattr(risk_result, 'level', 'UNKNOWN')}")
+    print(f"[+] Decision: {getattr(risk_result, 'decision', 'unknown')}")
+
+    factors = getattr(risk_result, "factors", []) or []
+
+    if factors:
+        print("\nRisk factors:")
+
+    for factor in factors:
+        print(
+            f"- {format_score(getattr(factor, 'score', 0))} | "
+            f"{getattr(factor, 'category', 'unknown')}: "
+            f"{getattr(factor, 'description', '')}"
+        )
+
+
+def request_user_approval(
+    prompt: str = "Do you authorize this command? [yes/no]: ",
+) -> bool:
+    return input(prompt).strip().lower() in {"yes", "y"}
+
+
+def build_command_preview(
+    executable: str,
+    arguments: list[str],
+    output_file: Path,
+    target: str,
+) -> list[str]:
+    return [
+        executable,
+        *arguments,
+        "-oX",
+        str(output_file),
+        target,
+    ]
+
+
+def safely_update_session_status(
+    session_manager: Any,
+    session: Any,
+    status: str,
+) -> None:
+    if session_manager is None or session is None:
+        return
+
+    try:
+        session_manager.update_status(session, status)
+    except Exception as status_error:
+        print(f"[!] Could not update session status: {status_error}")
+
+
+def extract_live_hosts(parsed_output: dict[str, Any]) -> list[str]:
+    live_hosts: list[str] = []
+
+    for host in parsed_output.get("hosts", []) or []:
+        if str(host.get("status", "unknown")).lower() != "up":
+            continue
+
+        for address in host.get("addresses", []) or []:
+            if not isinstance(address, dict):
+                continue
+
+            address_type = str(address.get("type", "")).lower()
+            value = address.get("address")
+
+            if value and address_type in {"ipv4", "ipv6"}:
+                value = str(value)
+
+                if value not in live_hosts:
+                    live_hosts.append(value)
+
+                break
+
+    return live_hosts
+
+
+def display_scan_results(target: str, result: Any) -> None:
+    print("\n--------------------------------------")
+    print(f"Reconnaissance result: {target}")
+    print("--------------------------------------")
+
+    if not getattr(result, "success", False):
+        print(
+            "[!] Scan failed: "
+            f"{getattr(result, 'error', 'unknown error')}"
+        )
+        return
+
+    parsed_output = getattr(result, "parsed_output", {}) or {}
+    hosts = parsed_output.get("hosts", []) or []
+
+    if not hosts:
+        print("[!] No host records were parsed.")
+        return
+
+    for host in hosts:
+        open_ports = host.get("open_ports", []) or []
+        print(f"[+] Open ports: {len(open_ports)}")
+
+        for port in open_ports:
+            print(
+                f"    {port.get('port', '-')}/"
+                f"{port.get('protocol', 'tcp')} "
+                f"{port.get('service') or '-':<12} "
+                f"{port.get('product') or '-'} "
+                f"{port.get('version') or '-'}"
+            )
+
+
+
+def display_validation_results(
+    validation_result: ValidationResult,
+) -> None:
+    print(
+        f"[+] Validation checks run: "
+        f"{validation_result.checks_run}"
+    )
+    print(
+        f"[+] Nuclei targets checked: "
+        f"{validation_result.nuclei_targets}"
+    )
+    print(
+        f"[+] Safe NSE checks requested: "
+        f"{validation_result.nse_checks}"
+    )
+    print(
+        f"[+] Proxy checks requested: "
+        f"{getattr(validation_result, 'proxy_checks', 0)}"
+    )
+    print(
+        f"[+] Normalized validation records: "
+        f"{validation_result.finding_count}"
+    )
+
+    matched = [
+        finding
+        for finding in validation_result.findings
+        if finding.status == "MATCHED"
+    ]
+
+    observed = [
+        finding
+        for finding in validation_result.findings
+        if finding.status == "OBSERVED"
+    ]
+
+    no_findings = [
+        finding
+        for finding in validation_result.findings
+        if finding.status == "NO_FINDING"
+    ]
+
+    validation_errors = [
+        finding
+        for finding in validation_result.findings
+        if finding.status == "ERROR"
+    ]
+
+    print(
+        "[+] Status summary: "
+        f"MATCHED={len(matched)} | "
+        f"OBSERVED={len(observed)} | "
+        f"NO_FINDING={len(no_findings)} | "
+        f"ERROR={len(validation_errors)}"
+    )
+
+    if matched:
+        print("\nMatched findings:")
+
+        for finding in matched[:20]:
+            cves = (
+                ", ".join(finding.cve_ids)
+                if finding.cve_ids
+                else "-"
+            )
+
+            print(
+                f"    - {finding.source} | "
+                f"{finding.port or '-'} | "
+                f"{finding.name} | "
+                f"severity={finding.severity} | "
+                f"CVE={cves} | "
+                f"confidence={finding.confidence}"
+            )
+
+        if len(matched) > 20:
+            print(
+                f"    ... {len(matched) - 20} "
+                "more matched findings stored in the report."
+            )
+
+    if observed:
+        print("\nObserved configuration/service evidence:")
+
+        for finding in observed[:20]:
+            evidence = (
+                finding.evidence[0]
+                if finding.evidence
+                else "No output text"
+            )
+
+            print(
+                f"    - {finding.source} | "
+                f"{finding.port or '-'} | "
+                f"{finding.check_id} | "
+                f"{evidence}"
+            )
+
+    if no_findings:
+        print("\nChecks completed with no reportable finding:")
+
+        for finding in no_findings[:20]:
+            print(
+                f"    - {finding.source} | "
+                f"{finding.port or '-'} | "
+                f"{finding.check_id}"
+            )
+
+    if validation_errors:
+        print("\nIncomplete validation records:")
+
+        for finding in validation_errors[:20]:
+            print(
+                f"    - {finding.source} | "
+                f"{finding.port or '-'} | "
+                f"{finding.name}"
+            )
+
+    for error in validation_result.errors:
+        print(f"    [warning] {error}")
+
+    # Small additional educational summary, not a replacement for raw findings.
+    highlighted = [f for f in validation_result.findings if f.status in ("MATCHED", "OBSERVED")]
+    if highlighted:
+        print("\n[i] What these findings mean (plain English):")
+        seen = set()
+        for f in highlighted:
+            if f.check_id in seen:
+                continue
+            seen.add(f.check_id)
+            desc = finding_explanation(f.check_id, f.status, f.name)
+            print(f"    {f.check_id}: {desc['meaning']}")
+            print(f"      Caution: {desc['caution']}")
+            if len(seen) >= 7:
+                break
+
+
+def display_ai_result(ai_result: Any) -> None:
+    print("\n======================================")
+    print("            AI Reasoning")
+    print("======================================")
+
+    print("\nAssessment Summary:")
+    print(ai_result.assessment_summary)
+
+    if ai_result.prioritized_findings:
+        print("\nPrioritized Findings:")
+
+        for index, finding in enumerate(
+            ai_result.prioritized_findings,
+            start=1,
+        ):
+            print(f"{index}. {finding}")
+
+    print("\n======================================")
+    print("        Possible Attack Paths")
+    print("======================================")
+
+    if ai_result.attack_hypotheses:
+        for index, hypothesis in enumerate(
+            ai_result.attack_hypotheses,
+            start=1,
+        ):
+            print(
+                f"\nAttack/Test Path #{index}: "
+                f"{hypothesis.title}"
+            )
+            print(f"  Port            : {hypothesis.port}")
+            print(f"  Service         : {hypothesis.service}")
+            print(f"  Category        : {hypothesis.category}")
+            print(f"  Confidence      : {hypothesis.confidence}")
+            print(f"  Validation Risk : {hypothesis.risk}")
+            print(f"  Description     : {hypothesis.description}")
+            print(f"  Validation Goal : {hypothesis.validation_goal}")
+
+            if hypothesis.evidence:
+                print("  Evidence:")
+                for item in hypothesis.evidence:
+                    print(f"    - {item}")
+
+            if hypothesis.suggested_tools:
+                print(
+                    "  Suggested Tools : "
+                    + ", ".join(hypothesis.suggested_tools)
+                )
+    else:
+        print("\nNo attack/test hypotheses generated.")
+
+    action = ai_result.recommended_action
+
+    print("\nAdvisory Reconnaissance Recommendation:")
+    print(f"  Action     : {action.action}")
+    print(f"  Tool       : {action.tool}")
+    print(
+        "  Arguments  : "
+        + (" ".join(action.arguments) if action.arguments else "-")
+    )
+    print(f"  Purpose    : {action.purpose}")
+    print(f"  Confidence : {action.confidence}")
+    print(f"  Rationale  : {action.rationale}")
+
+    if ai_result.limitations:
+        print("\nLimitations:")
+
+        for limitation in ai_result.limitations:
+            print(f"  - {limitation}")
+
+
+
+def display_followup_verification(
+    verification_result: Any,
+) -> None:
+    for issue in getattr(
+        verification_result,
+        "issues",
+        [],
+    ) or []:
+        print(
+            f"    - [{getattr(issue, 'severity', 'UNKNOWN')}] "
+            f"{getattr(issue, 'rule_id', 'UNKNOWN')}: "
+            f"{getattr(issue, 'message', '')}"
+        )
+
+
+def display_followup_risk(
+    risk_result: Any,
+) -> None:
+    print(
+        f"[+] Follow-up risk score: "
+        f"{getattr(risk_result, 'score', 0)}"
+    )
+    print(
+        f"[+] Follow-up risk level: "
+        f"{getattr(risk_result, 'level', 'UNKNOWN')}"
+    )
+    print(
+        f"[+] Follow-up decision: "
+        f"{getattr(risk_result, 'decision', 'unknown')}"
+    )
+
+    for factor in getattr(
+        risk_result,
+        "factors",
+        [],
+    ) or []:
+        print(
+            f"    - {format_score(getattr(factor, 'score', 0))} | "
+            f"{getattr(factor, 'description', '')}"
+        )
+
+
+def _menu_choice(
+    prompt: str,
+    maximum: int,
+) -> int:
+    while True:
+        value = input(
+            prompt
+        ).strip()
+
+        if value.lower() in {
+            "",
+            "0",
+            "skip",
+            "s",
+            "no",
+            "n",
+        }:
+            return 0
+
+        try:
+            choice = int(
+                value
+            )
+        except ValueError:
+            print(
+                f"[!] Enter a number from 0 to {maximum}."
+            )
+            continue
+
+        if 0 <= choice <= maximum:
+            return choice
+
+        print(
+            f"[!] Enter a number from 0 to {maximum}."
+        )
+
+
+def run_controlled_followup(
+    ai_result: Any,
+    parsed_output: dict[str, Any],
+    session_path: Path,
+    followup_planner: FollowupPlanner,
+    followup_verifier: FollowupVerifier,
+    followup_risk_analyzer: FollowupRiskAnalyzer,
+    followup_executor: FollowupExecutor,
+    session_manager: SessionManager,
+    session: Any,
+    excluded: set[tuple[int | None, str | None]] | None = None,
+) -> dict[str, Any] | None:
+    """
+    Run one human-selected, locally constructed follow-up for a single loop iteration.
+
+    The AI never supplies executable arguments. The user chooses a hypothesis,
+    then chooses one action from the deterministic local allow-list.
+    """
+    hypotheses = list(
+        getattr(
+            ai_result,
+            "attack_hypotheses",
+            [],
+        )
+        or []
+    )
+
+    if not hypotheses:
+        print(
+            "\n[6/7] Controlled follow-up: "
+            "no AI hypotheses are available."
+        )
+        return None
+
+    candidates: list[
+        tuple[
+            int,
+            Any,
+            list[Any],
+        ]
+    ] = []
+
+    for index, hypothesis in enumerate(
+        hypotheses,
+        start=1,
+    ):
+        options = followup_planner.options_for(
+            hypothesis=hypothesis,
+            parsed_output=parsed_output,
+        )
+        if excluded:
+            options = [o for o in options if (index, o.action_id) not in excluded]
+
+        if options:
+            candidates.append(
+                (
+                    index,
+                    hypothesis,
+                    options,
+                )
+            )
+
+    print(
+        "\n[6/7] Controlled follow-up execution"
+    )
+
+    if not candidates:
+        print(
+            "[+] None of the hypotheses map to an "
+            "allow-listed executable follow-up."
+        )
+        return None
+
+    print(
+        "\nChoose one hypothesis to validate further "
+        "(0 = skip):"
+    )
+
+    for menu_index, (
+        hypothesis_index,
+        hypothesis,
+        options,
+    ) in enumerate(
+        candidates,
+        start=1,
+    ):
+        available_count = sum(
+            1
+            for option in options
+            if option.available
+        )
+
+        print(
+            f"  [{menu_index}] Hypothesis #{hypothesis_index}: "
+            f"{hypothesis.title} "
+            f"(port {hypothesis.port}, "
+            f"{available_count}/{len(options)} tools available)"
+        )
+
+    selected_hypothesis_menu = _menu_choice(
+        "Select hypothesis [0=skip]: ",
+        len(
+            candidates
+        ),
+    )
+
+    if selected_hypothesis_menu == 0:
+        print(
+            "[+] Controlled follow-up skipped by user."
+        )
+        return {
+            "status": "skipped",
+            "reason": "user_skipped",
+        }
+
+    (
+        hypothesis_index,
+        hypothesis,
+        options,
+    ) = candidates[
+        selected_hypothesis_menu
+        - 1
+    ]
+
+    print(
+        f"\nSelected hypothesis: "
+        f"{hypothesis.title}"
+    )
+
+    print(
+        "\nAllow-listed follow-up actions "
+        "(0 = skip):"
+    )
+
+    for option_index, option in enumerate(
+        options,
+        start=1,
+    ):
+        availability = (
+            "available"
+            if option.available
+            else (
+                "UNAVAILABLE: "
+                f"{option.availability_note}"
+            )
+        )
+
+        print(
+            f"  [{option_index}] {option.label} | "
+            f"tool={option.tool_name} | "
+            f"base-risk={option.risk_score} | "
+            f"{availability}"
+        )
+        print(
+            f"      {option.description}"
+        )
+
+    selected_action_menu = _menu_choice(
+        "Select action [0=skip]: ",
+        len(
+            options
+        ),
+    )
+
+    if selected_action_menu == 0:
+        print(
+            "[+] Controlled follow-up skipped by user."
+        )
+        return {
+            "status": "skipped",
+            "reason": "user_skipped",
+            "hypothesis_index": hypothesis_index,
+            "hypothesis_title": hypothesis.title,
+        }
+
+    option = options[
+        selected_action_menu
+        - 1
+    ]
+
+    if not option.available:
+        print(
+            "[!] Selected tool is not installed. "
+            "Follow-up was not executed."
+        )
+
+        return {
+            "status": "rejected",
+            "reason": "tool_unavailable",
+            "hypothesis_index": hypothesis_index,
+            "hypothesis_title": hypothesis.title,
+            "action_id": option.action_id,
+            "tool": option.tool_name,
+        }
+
+    try:
+        action = followup_planner.build_action(
+            action_id=option.action_id,
+            hypothesis=hypothesis,
+            parsed_output=parsed_output,
+            hypothesis_index=hypothesis_index,
+        )
+    except Exception as error:
+        print(
+            "[!] Could not construct deterministic "
+            f"follow-up: {error}"
+        )
+
+        return {
+            "status": "rejected",
+            "reason": "construction_failed",
+            "error": str(
+                error
+            ),
+        }
+
+    print(
+        "\nDeterministic follow-up command:"
+    )
+    print(
+        " ".join(
+            action.command_preview
+        )
+    )
+
+    verification_result = (
+        followup_verifier.verify(
+            action=action,
+            parsed_output=parsed_output,
+        )
+    )
+
+    if not verification_result.approved:
+        print(
+            "[!] Follow-up verification failed."
+        )
+        display_followup_verification(
+            verification_result
+        )
+
+        return {
+            "status": "rejected",
+            "reason": "verification_failed",
+            "hypothesis_index": hypothesis_index,
+            "hypothesis_title": hypothesis.title,
+            "action": action,
+            "command_preview": action.command_preview,
+            "verification_result": verification_result,
+        }
+
+    print(
+        "[+] Follow-up command passed deterministic verification."
+    )
+
+    risk_result = followup_risk_analyzer.analyze(
+        action
+    )
+
+    display_followup_risk(
+        risk_result
+    )
+
+    if risk_result.should_block:
+        print(
+            "[!] Follow-up blocked by risk policy."
+        )
+
+        return {
+            "status": "blocked",
+            "reason": "risk_policy",
+            "hypothesis_index": hypothesis_index,
+            "hypothesis_title": hypothesis.title,
+            "action": action,
+            "command_preview": action.command_preview,
+            "verification_result": verification_result,
+            "risk_result": risk_result,
+        }
+
+    if risk_result.requires_approval:
+        print(
+            "[!] This follow-up requires explicit approval."
+        )
+
+        if not request_user_approval(
+            "Execute this controlled follow-up? [yes/no]: "
+        ):
+            print(
+                "[!] User denied follow-up execution."
+            )
+
+            return {
+                "status": "denied",
+                "reason": "user_denied",
+                "hypothesis_index": hypothesis_index,
+                "hypothesis_title": hypothesis.title,
+                "action": action,
+                "command_preview": action.command_preview,
+                "verification_result": verification_result,
+                "risk_result": risk_result,
+            }
+
+        print(
+            "[+] User approval recorded."
+        )
+
+    elif risk_result.can_auto_execute:
+        print(
+            "[+] Low-risk follow-up approved after user selection."
+        )
+
+    else:
+        print(
+            "[!] Unknown follow-up risk decision. Blocking."
+        )
+
+        return {
+            "status": "blocked",
+            "reason": "unknown_risk_decision",
+            "action": action,
+        }
+
+    try:
+        session_manager.add_command(
+            session,
+            action.command_preview,
+        )
+    except Exception as error:
+        print(
+            "[!] Could not add follow-up command "
+            f"to session history: {error}"
+        )
+
+    print(
+        "[+] Executing controlled follow-up..."
+    )
+
+    execution_result = (
+        followup_executor.execute(
+            action=action,
+            session_path=session_path,
+        )
+    )
+
+    if execution_result.success:
+        print(
+            "[+] Controlled follow-up completed."
+        )
+    else:
+        print(
+            "[!] Controlled follow-up did not complete successfully."
+        )
+
+    if execution_result.error:
+        print(
+            f"[!] {execution_result.error}"
+        )
+
+    if execution_result.stdout_excerpt.strip():
+        print(
+            "\nFollow-up output excerpt "
+            "(redacted):"
+        )
+        print(
+            execution_result.stdout_excerpt
+        )
+
+    if execution_result.output_file:
+        print(
+            "[+] Follow-up evidence file: "
+            f"{execution_result.output_file}"
+        )
+
+    return {
+        "status": (
+            "completed"
+            if execution_result.success
+            else "failed"
+        ),
+        "hypothesis_index": hypothesis_index,
+        "hypothesis_title": hypothesis.title,
+        "action": action,
+        "command_preview": action.command_preview,
+        "verification_result": verification_result,
+        "risk_result": risk_result,
+        "execution_result": execution_result,
+    }
+
+
+
+
+def run_controlled_followups(
+    ai_result: Any,
+    parsed_output: dict[str, Any],
+    session_path: Path,
+    followup_planner: FollowupPlanner,
+    followup_verifier: FollowupVerifier,
+    followup_risk_analyzer: FollowupRiskAnalyzer,
+    followup_executor: FollowupExecutor,
+    session_manager: SessionManager,
+    session: Any,
+) -> list[dict[str, Any]]:
+    """Allow multiple human-selected follow-up paths before finishing.
+
+    Keeps the original, proven verifier/risk/executor implementation.
+    Repeated paths/actions are tracked to avoid accidental duplicate execution.
+    """
+    max_actions = max(1, min(int(
+        (followup_planner.policy.get("general") or {}).get(
+            "max_followups_per_host", 8
+        )
+    ), 12))
+    results: list[dict[str, Any]] = []
+    executed: set[tuple[int | None, str | None]] = set()
+    while len(results) < max_actions:
+        result = run_controlled_followup(
+            ai_result=ai_result,
+            parsed_output=parsed_output,
+            session_path=session_path,
+            followup_planner=followup_planner,
+            followup_verifier=followup_verifier,
+            followup_risk_analyzer=followup_risk_analyzer,
+            followup_executor=followup_executor,
+            session_manager=session_manager,
+            session=session,
+            excluded=executed,
+        )
+        if not result or result.get("status") == "skipped":
+            break
+        action = result.get("action")
+        action_id = getattr(action, "action_id", result.get("action_id"))
+        key = (result.get("hypothesis_index"), action_id)
+        results.append(result)
+        executed.add(key)
+        if len(results) >= max_actions:
+            print("[+] Per-host follow-up limit reached.")
+            break
+        if input("\nSelect another hypothesis/action? [yes/no]: ").strip().lower() not in {"yes", "y"}:
+            break
+    return results
+
+
+def verify_and_assess(
+    command: Command,
+    command_preview: list[str],
+    verifier: CommandVerifier,
+    risk_analyzer: RiskAnalyzer,
+    session_manager: SessionManager,
+    session: Any,
+) -> tuple[Any, Any] | None:
+    verification = verifier.verify(command)
+
+    if not verification.approved:
+        print("[!] Command verification failed.")
+        display_verification_issues(verification)
+        return None
+
+    print("[+] Command passed verification.")
+
+    risk_result = risk_analyzer.analyze(command)
+    display_risk_result(risk_result)
+
+    if risk_result.should_block:
+        print("[!] Command blocked by Risk Analyzer.")
+        return None
+
+    if risk_result.requires_approval:
+        print("[!] This command requires explicit approval.")
+
+        if not request_user_approval():
+            print("[!] User denied execution.")
+            return None
+
+        print("[+] User approval recorded.")
+
+    elif risk_result.can_auto_execute:
+        print("[+] Low-risk command approved automatically.")
+
+    else:
+        print("[!] Unknown risk decision. Blocking by default.")
+        return None
+
+    session_manager.add_command(session, command_preview)
+
+    return verification, risk_result
+
+
+
+def create_validation_result(
+    validation_engine: ValidationEngine,
+    host: str,
+    execution_result: Any,
+    session_path: Path,
+    web_target: WebTarget | None = None,
+) -> ValidationResult:
+    result = ValidationResult()
+
+    parsed_output = getattr(
+        execution_result,
+        "parsed_output",
+        {},
+    ) or {}
+
+    if not getattr(
+        execution_result,
+        "success",
+        False,
+    ):
+        result.errors.append(
+            "Validation skipped because reconnaissance failed."
+        )
+        return result
+
+    if not parsed_output:
+        result.errors.append(
+            "Validation skipped because no parsed Nmap output was available."
+        )
+        return result
+
+    try:
+        return validation_engine.validate(
+            host=host,
+            parsed_output=parsed_output,
+            session_path=session_path,
+            web_target=web_target,
+        )
+
+    except Exception as error:
+        result.errors.append(
+            "Validation engine could not complete: "
+            f"{type(error).__name__}: {error}"
+        )
+        return result
+
+
+# Legacy AI-generated command execution removed in v1.9.
+# All executable follow-ups now use run_controlled_followup().
+
+def main() -> None:
+    print("======================================")
+    print("          PenAssist v2.3 Demo")
+    print(" Cross-Service Replanning + Bounded DVWA Exploit + Metasploit")
+    print("======================================")
+    print(
+        "Use only against private systems/networks "
+        "you own or are explicitly authorized to test.\n"
+    )
+
+    session = None
+    session_manager = None
+
+    try:
+        target = validate_target(
+            input("Enter private IP or CIDR network: ")
+        )
+        web_base_url = input(
+            "Optional web application URL for ALL web checks (e.g. "
+            "http://10.0.2.15/DVWA/; Enter to skip): "
+        ).strip() or None
+        web_target = None
+        if web_base_url:
+            if is_network_target(target):
+                raise ValueError("Web URL may only be provided for a single private host IP.")
+            web_target = WebTarget.from_url(target, web_base_url)
+            web_base_url = web_target.url
+            print(f"[+] Validated web application target: {web_base_url}")
+        with open("config/web_attack_policy.yaml", encoding="utf-8") as fp:
+            web_attack_policy = yaml.safe_load(fp) or {}
+        with open("config/replanning_policy.yaml", encoding="utf-8") as fp:
+            replanning_policy = yaml.safe_load(fp) or {}
+        with open("config/dvwa_demo_policy.yaml", encoding="utf-8") as fp:
+            dvwa_demo_policy = yaml.safe_load(fp) or {}
+
+        registry = ToolRegistry()
+        verifier = CommandVerifier(registry)
+        risk_analyzer = RiskAnalyzer(registry)
+        session_manager = SessionManager()
+        executor = Executor(registry)
+        validation_engine = ValidationEngine()
+
+        # Controlled follow-up pipeline. AI does not build executable commands.
+        followup_planner = FollowupPlanner()
+        followup_planner.web_target = web_target
+        followup_verifier = FollowupVerifier(
+            followup_planner
+        )
+        followup_risk_analyzer = FollowupRiskAnalyzer()
+        followup_executor = FollowupExecutor()
+        metasploit_engine = MetasploitIntegration()
+
+        # Metasploit can operate from observed Nmap services even if the
+        # optional OpenAI configuration is not ready.
+        try:
+            ai_reasoner = AIReasoner()
+        except Exception as ai_setup_error:
+            ai_reasoner = None
+            print(f"[!] AI reasoning initialization unavailable: {ai_setup_error}")
+
+        report_generator = ReportGenerator()
+
+        session = session_manager.create_session(target)
+        session_path = Path(session.session_path)
+
+        raw_directory = session_path / "raw"
+        raw_directory.mkdir(
+            parents=True,
+            exist_ok=True,
+        )
+
+        nmap_tool = registry.get_tool("nmap")
+
+        if nmap_tool is None:
+            raise RuntimeError("Nmap is not configured.")
+
+        print(f"\n[+] Session ID: {session.session_id}")
+        print(f"[+] Session directory: {session.session_path}")
+
+        discovery_record = None
+
+        # ==========================================
+        # HOST DISCOVERY
+        # ==========================================
+
+        if is_network_target(target):
+            print("\n[1/7] Host discovery...")
+
+            discovery_output_file = (
+                raw_directory
+                / "discovery.xml"
+            )
+
+            discovery_command = Command(
+                tool_name="nmap",
+                target=target,
+                arguments=["-sn"],
+                purpose="identify live hosts",
+                phase="discovery",
+                generated_by="system",
+                output_file=discovery_output_file,
+                session_path=session_path,
+            )
+
+            discovery_preview = build_command_preview(
+                executable=nmap_tool.executable,
+                arguments=discovery_command.arguments,
+                output_file=discovery_output_file,
+                target=target,
+            )
+
+            print(
+                "Command: "
+                + " ".join(discovery_preview)
+            )
+
+            gate = verify_and_assess(
+                command=discovery_command,
+                command_preview=discovery_preview,
+                verifier=verifier,
+                risk_analyzer=risk_analyzer,
+                session_manager=session_manager,
+                session=session,
+            )
+
+            if gate is None:
+                safely_update_session_status(
+                    session_manager,
+                    session,
+                    "blocked",
+                )
+                return
+
+            (
+                discovery_verification,
+                discovery_risk,
+            ) = gate
+
+            discovery_execution = executor.execute(
+                discovery_command
+            )
+
+            if not getattr(
+                discovery_execution,
+                "success",
+                False,
+            ):
+                print(
+                    "[!] Host discovery failed: "
+                    f"{getattr(discovery_execution, 'error', 'unknown error')}"
+                )
+
+                safely_update_session_status(
+                    session_manager,
+                    session,
+                    "discovery_failed",
+                )
+                return
+
+            live_hosts = extract_live_hosts(
+                getattr(
+                    discovery_execution,
+                    "parsed_output",
+                    {},
+                )
+                or {}
+            )
+
+            discovery_record = {
+                "command": discovery_command,
+                "command_preview": discovery_preview,
+                "verification_result": discovery_verification,
+                "risk_result": discovery_risk,
+                "execution_result": discovery_execution,
+                "live_hosts": live_hosts,
+            }
+
+            print(
+                f"[+] Live hosts discovered: "
+                f"{len(live_hosts)}"
+            )
+
+            for live_host in live_hosts:
+                print(f"    - {live_host}")
+
+            if not live_hosts:
+                print("[!] No live hosts discovered.")
+
+        else:
+            live_hosts = [target]
+
+        # ==========================================
+        # RECONNAISSANCE
+        # ==========================================
+
+        print(
+            f"\n[2/7] Reconnaissance targets: "
+            f"{len(live_hosts)}"
+        )
+
+        default_arguments = [
+            argument
+            for argument in list(
+                getattr(
+                    nmap_tool,
+                    "default_args",
+                    [
+                        "-sV",
+                        "-Pn",
+                        "--version-light",
+                    ],
+                )
+            )
+            if argument != "-sn"
+        ]
+
+        scan_records = []
+
+        for index, host in enumerate(
+            live_hosts,
+            start=1,
+        ):
+            print(
+                f"\n[3/7] Scanning host "
+                f"{index}/{len(live_hosts)}: "
+                f"{host}"
+            )
+
+            safe_host_name = (
+                host.replace(":", "_")
+                .replace("/", "_")
+            )
+
+            output_file = (
+                raw_directory
+                / f"nmap_{safe_host_name}.xml"
+            )
+
+            command = Command(
+                tool_name="nmap",
+                target=host,
+                arguments=default_arguments,
+                purpose=(
+                    "service and version reconnaissance"
+                ),
+                phase="reconnaissance",
+                generated_by="system",
+                output_file=output_file,
+                session_path=session_path,
+            )
+
+            preview = build_command_preview(
+                executable=nmap_tool.executable,
+                arguments=command.arguments,
+                output_file=output_file,
+                target=host,
+            )
+
+            print(
+                "Command: "
+                + " ".join(preview)
+            )
+
+            gate = verify_and_assess(
+                command=command,
+                command_preview=preview,
+                verifier=verifier,
+                risk_analyzer=risk_analyzer,
+                session_manager=session_manager,
+                session=session,
+            )
+
+            if gate is None:
+                continue
+
+            verification, risk_result = gate
+
+            execution_result = executor.execute(
+                command
+            )
+
+            display_scan_results(
+                host,
+                execution_result,
+            )
+
+            # ==========================================
+            # VALIDATION: NUCLEI + SAFE NSE
+            # ==========================================
+
+            print(
+                f"\n[4/7] Validation (Nuclei + safe NSE): "
+                f"{host}"
+            )
+
+            validation_result = create_validation_result(
+                validation_engine=validation_engine,
+                host=host,
+                execution_result=execution_result,
+                session_path=session_path,
+                web_target=web_target if web_target and host == web_target.host else None,
+            )
+
+            display_validation_results(
+                validation_result
+            )
+
+            # ==========================================
+            # APPLICATION DISCOVERY (no attack execution)
+            # ==========================================
+            attack_surface = None
+            web_attack_results: list[dict[str, Any]] = []
+            replanning_record = None
+            use_ai_replanning = False
+            if web_target and host == web_target.host and web_attack_policy.get("enabled", True):
+                print(f"\n[+] Discovering forms under {web_target.url}...")
+                try:
+                    attack_surface = WebDiscovery(
+                        max_pages=web_attack_policy.get("max_pages", 65),
+                        max_depth=web_attack_policy.get("max_depth", 3),
+                        timeout=web_attack_policy.get("request_timeout_seconds", 8),
+                        supplemental_paths=web_attack_policy.get("supplemental_paths", []),
+                    ).discover(web_target)
+                    print(f"[+] Web pages: {len(attack_surface.pages)} | GET/POST forms: {len(attack_surface.forms)}")
+                    print("[meaning] Pages are locations the crawler reached; forms are user inputs it can inspect. This is not a complete map of the application.")
+                    for warning in attack_surface.coverage.get("warnings", []):
+                        print(f"[coverage] {warning}")
+                    for form in attack_surface.forms[:20]:
+                        print(f"    {form.method} {form.url} | inputs: {', '.join(form.parameters)}")
+                except Exception as web_exc:
+                    print(f"[!] Web discovery error: {type(web_exc).__name__}: {web_exc}")
+
+            # ==========================================
+            # OPENAI REASONING
+            # ==========================================
+
+            print(
+                f"\n[5/7] AI reasoning: "
+                f"{host}"
+            )
+
+            ai_result = None
+            ai_error = None
+            ai_followup = None  # legacy field; AI commands are no longer executed
+            controlled_followup = None
+            controlled_followups: list[dict[str, Any]] = []
+            metasploit_results: list[dict[str, Any]] = []
+
+            parsed_output = getattr(
+                execution_result,
+                "parsed_output",
+                {},
+            ) or {}
+
+            # v2.3: the AI may now replan from Nmap/NSE/Nuclei evidence
+            # WITHOUT requiring a web URL or a discovered form.
+            if replanning_policy.get("enabled", True) and parsed_output:
+                if ai_reasoner is not None and getattr(ai_reasoner, "client", None) is not None:
+                    use_ai_replanning = input(
+                        "Use human-supervised AI replanning across observed services/web tests? [yes/NO]: "
+                    ).strip().lower() == "yes"
+                else:
+                    print("[i] AI replanning unavailable without an OpenAI client. Manual actions remain available.")
+
+            if (
+                ai_reasoner is not None
+                and getattr(ai_reasoner, "client", None) is not None
+                and getattr(execution_result, "success", False)
+                and parsed_output
+            ):
+                try:
+                    ai_result = (
+                        ai_reasoner.analyze(
+                            parsed_output=(
+                                parsed_output
+                            ),
+                            validation_result=(
+                                validation_result
+                            ),
+                            attack_surface=attack_surface,
+                        )
+                    )
+
+                    display_ai_result(
+                        ai_result
+                    )
+
+                    # AI recommendations are advisory only.
+                    # The user selects a hypothesis, then PenAssist builds a
+                    # deterministic allow-listed follow-up locally.
+                    if not use_ai_replanning:
+                        controlled_followups = run_controlled_followups(
+                            ai_result=ai_result,
+                            parsed_output=parsed_output,
+                            session_path=session_path,
+                            followup_planner=followup_planner,
+                            followup_verifier=followup_verifier,
+                            followup_risk_analyzer=followup_risk_analyzer,
+                            followup_executor=followup_executor,
+                            session_manager=session_manager,
+                            session=session,
+                        )
+
+                except Exception as error:
+                    ai_error = (
+                        f"{type(error).__name__}: "
+                        f"{error}"
+                    )
+
+                    print(
+                        "[!] AI reasoning unavailable: "
+                        f"{ai_error}"
+                    )
+
+            else:
+                if ai_reasoner is None or getattr(ai_reasoner, "client", None) is None:
+                    ai_error = "AI reasoning unavailable: no initialized OpenAI client. Reconnaissance and manual approved checks remain available."
+                else:
+                    ai_error = "AI reasoning skipped: reconnaissance did not complete or parsed evidence is missing."
+                print(f"[!] {ai_error}")
+
+            # v2.3: replanning can cover FTP/SSH/SMB/HTTP/proxy even with no
+            # web application URL. Every chosen test is revalidated and approved.
+            if use_ai_replanning:
+                try:
+                    replanner = EvidenceReplanner(
+                        policy=replanning_policy, web_policy=web_attack_policy,
+                        ai_client=ai_reasoner.client, model=ai_reasoner.model,
+                    )
+                    replanning_record = replanner.run(
+                        target=web_target if web_target and host == web_target.host else None,
+                        surface=attack_surface,
+                        validation_result=validation_result,
+                        session_path=session_path,
+                        host=host,
+                        parsed_output=parsed_output,
+                    )
+                    # Keep service verification distinct from application findings.
+                    web_attack_results = [r for r in replanning_record.get("results", [])
+                                          if r.get("kind") in ("SQLI", "HTML_REFLECTION")]
+                    print(f"[+] Replanning stopped: {replanning_record.get('stop_reason')}")
+                    print(f"[+] Decision trace: {replanning_record.get('audit_file')}")
+                except Exception as exc:
+                    print(f"[!] Replanning stopped safely: {type(exc).__name__}: {exc}")
+            elif web_target and attack_surface is not None and host == web_target.host:
+                try:
+                    web_attack_results = interactive_web_attacks(
+                        web_target, attack_surface, session_path, web_attack_policy
+                    )
+                except Exception as exc:
+                    print(f"[!] Web application testing stopped safely: {type(exc).__name__}: {exc}")
+
+            # Unified recon-derived exploit catalog (includes legacy visible command
+            # output and all previously separate DVWA lab cases). No LLM-authored
+            # payloads, and no menu entries for undiscovered forms.
+            demo_exploitation_results = []
+            dvwa_exploit_catalog = []
+            if web_target and host == web_target.host and attack_surface is not None:
+                dvwa_exploit_catalog = build_exploit_catalog(
+                    web_target, attack_surface, dvwa_demo_policy,
+                    web_results=web_attack_results,
+                )
+                if dvwa_demo_policy.get("enabled", False):
+                    try:
+                        demo_exploitation_results = interactive_dvwa_lab_suite(
+                            web_target, attack_surface, session_path, dvwa_demo_policy,
+                            verified_web_results=web_attack_results,
+                        )
+                    except (ValueError, OSError) as exc:
+                        print(f"[exploit] Lab exploitation stopped safely: {type(exc).__name__}: {exc}")
+                    if demo_exploitation_results:
+                        print("[meaning] Real lab exploitation evidence is separate from scanner findings; browser demonstrations require a visible Firefox confirmation.")
+                else:
+                    print("[exploit] DVWA exploitation catalog is disabled. Enable config/dvwa_demo_policy.yaml only for your isolated DVWA installation.")
+
+            # Metasploit uses Nmap's observed services, not AI-generated commands.
+            print("[meaning] Metasploit auxiliary checks collect service information; scanner completion is not evidence of exploitation.")
+            # This stage runs even when AI analysis is unavailable.
+            if getattr(execution_result, "success", False) and parsed_output:
+                try:
+                    metasploit_results = metasploit_engine.interactive(
+                        parsed_output=parsed_output,
+                        session_path=session_path,
+                        web_base_url=web_base_url,
+                    )
+                except Exception as error:
+                    print(f"[!] Metasploit stage failed safely: {error}")
+                    metasploit_results = [{
+                        "status": "error",
+                        "reason": "integration_failure",
+                        "error": str(error),
+                    }]
+
+            scan_records.append(
+                {
+                    "target": host,
+                    "command": command,
+                    "command_preview": preview,
+                    "verification_result": verification,
+                    "risk_result": risk_result,
+                    "execution_result": execution_result,
+                    "validation_result": validation_result,
+                    "ai_result": ai_result,
+                    "ai_error": ai_error,
+                    "ai_followup": ai_followup,
+                    "controlled_followup": controlled_followup,
+                    "controlled_followups": controlled_followups,
+                    "metasploit_results": metasploit_results,
+                    "web_target": web_target.url if web_target and host == web_target.host else None,
+                    "attack_surface": attack_surface.as_dict() if attack_surface else None,
+                    "web_attack_results": web_attack_results,
+                    "replanning": replanning_record,
+                    "demo_exploitation_results": demo_exploitation_results,
+                    "dvwa_exploit_catalog": dvwa_exploit_catalog,
+                }
+            )
+
+        # ==========================================
+        # REPORT
+        # ==========================================
+
+        print(
+            "\n[7/7] Generating session report..."
+        )
+
+        final_status = (
+            "completed"
+            if scan_records
+            else "completed_no_scans"
+        )
+
+        session_manager.update_status(
+            session,
+            final_status,
+        )
+
+        report_paths = report_generator.generate(
+            session=session,
+            requested_target=target,
+            discovery_record=discovery_record,
+            scan_records=scan_records,
+        )
+
+        print("[+] Session report generated.")
+        print(f"[+] HTML: {report_paths['html']}")
+        print(f"[+] JSON: {report_paths['json']}")
+
+        print("\nOpen with:")
+        print(
+            f"xdg-open "
+            f"{report_paths['html']}"
+        )
+
+    except KeyboardInterrupt:
+        print("\n[!] Operation cancelled.")
+
+        safely_update_session_status(
+            session_manager,
+            session,
+            "cancelled",
+        )
+        sys.exit(130)
+
+    except Exception as error:
+        print(
+            f"\n[!] "
+            f"{type(error).__name__}: "
+            f"{error}"
+        )
+
+        safely_update_session_status(
+            session_manager,
+            session,
+            "error",
+        )
+        sys.exit(1)
+
+
+if __name__ == "__main__":
+    main()

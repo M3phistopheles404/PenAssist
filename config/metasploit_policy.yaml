@@ -1,0 +1,30 @@
+# PenAssist: fixed, low-impact Metasploit auxiliary checks on observed lab ports.
+# Modules not also included in the Python built-in allow-list CANNOT execute.
+# This policy deliberately does not permit exploit/ or post/ modules or payloads.
+max_actions_per_host: 6
+max_output_chars: 120000
+modules:
+  msf_http_title:
+    enabled: true
+    label: HTTP page title (supports /DVWA/ TARGETURI)
+    module: auxiliary/scanner/http/title
+    risk: LOW
+    timeout_seconds: 180
+  msf_http_version:
+    enabled: true
+    label: HTTP server version
+    module: auxiliary/scanner/http/http_version
+    risk: LOW
+    timeout_seconds: 180
+  msf_ssh_version:
+    enabled: true
+    label: SSH version (extended checks disabled)
+    module: auxiliary/scanner/ssh/ssh_version
+    risk: MEDIUM
+    timeout_seconds: 180
+  msf_ftp_version:
+    enabled: true
+    label: FTP banner/version
+    module: auxiliary/scanner/ftp/ftp_version
+    risk: LOW
+    timeout_seconds: 180

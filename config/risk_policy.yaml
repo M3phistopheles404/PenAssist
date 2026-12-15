@@ -1,0 +1,66 @@
+thresholds:
+  low_max: 20
+  medium_max: 50
+
+tools:
+  nmap:
+    score: 3
+
+phases:
+  discovery:
+    score: 1
+  reconnaissance:
+    score: 4
+
+sources:
+  system:
+    score: 0
+  llm:
+    score: 5
+  user:
+    score: 2
+
+purposes:
+  "identify live hosts":
+    score: 1
+  "reconnaissance":
+    score: 2
+  "service":
+    score: 2
+  "version":
+    score: 2
+
+arguments:
+  "-sn":
+    score: 1
+  "-sV":
+    score: 3
+  "-Pn":
+    score: 1
+  "--version-light":
+    score: -1
+  "-T4":
+    score: 4
+  "-sC":
+    score: 15
+  "-A":
+    score: 60
+    block: true
+  "--script":
+    score: 60
+    block: true
+  "--script-args":
+    score: 60
+    block: true
+  "-T5":
+    score: 60
+    block: true
+  "-D":
+    score: 60
+    block: true
+  "-S":
+    score: 60
+    block: true
+  "--spoof-mac":
+    score: 60
+    block: true

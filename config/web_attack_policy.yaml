@@ -1,0 +1,17 @@
+# Private-lab-only, bounded web application checks. No exploit payloads or data extraction.
+enabled: true
+max_pages: 65
+max_depth: 3
+request_timeout_seconds: 8
+max_candidate_paths: 15
+max_actions_per_host: 4
+sqlmap_timeout_seconds: 180
+max_output_chars: 60000
+# SQLMap fixed arguments in core/web_attack_engine.py:
+# --batch --level=1 --risk=1 --technique=BEU --threads=1 --timeout=8 --retries=0
+# NEVER authorize collection of DB contents, operating system shells or file reads.
+
+# When the HTML crawler finds no forms, PenAssist can visit up to eight
+# explicitly configured in-application paths. No brute-force wordlist,
+# JavaScript rendering, external URL or automatic POST submission.
+supplemental_paths: []
